@@ -2,3 +2,6 @@ results/*.json
 __pycache__/
 .harbor_tasks/
 jobs/
+tasks/*/reference/submissions/*.pt
+*.pyc
+.DS_Store
