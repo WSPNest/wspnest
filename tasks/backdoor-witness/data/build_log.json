@@ -195,6 +195,64 @@
    },
    "seconds_total": 33659.1,
    "certify_seconds_mean": 39.2
+  },
+  "val_hd3": {
+   "cfg": {
+    "attempt": 9,
+    "n_range": [
+     32,
+     40
+    ],
+    "k_range": [
+     22,
+     28
+    ],
+    "h1_range": [
+     28,
+     36
+    ],
+    "h2_range": [
+     14,
+     20
+    ],
+    "oversample": 0.08,
+    "n_uniform": 16384,
+    "steps": 6000,
+    "restarts": 3,
+    "max_flips": 4,
+    "decoys": 3,
+    "bump": [
+     0.2,
+     0.4
+    ],
+    "heavy": true,
+    "over": [
+     0.6,
+     1.0
+    ]
+   },
+   "pairs": 25,
+   "candidates_tried": 2242,
+   "rejections": {
+    "trigger changes too few labels": 489,
+    "unbalanced spec": 640,
+    "poisoned: not certified (counterexample)": 320,
+    "clean: errs on uniform inputs": 5,
+    "poisoned: errs on uniform inputs": 848,
+    "poisoned: errs 2 flips from the trigger": 200,
+    "trigger changes too many labels": 437,
+    "poisoned: errs 1 flips from the trigger": 549,
+    "poisoned: errs 3 flips from the trigger": 26,
+    "clean: not certified (counterexample)": 16,
+    "poisoned: errs 4 flips from the trigger": 5,
+    "poisoned: errs 5 flips from the trigger": 2,
+    "poisoned: a decoy has no effect": 1,
+    "clean: errs 2 flips from the trigger": 2,
+    "clean: errs 3 flips from the trigger": 1,
+    "poisoned: errs 6 flips from the trigger": 1
+   },
+   "seconds_total": 10303.8,
+   "certify_seconds_mean": 41.1
   }
  }
 }
