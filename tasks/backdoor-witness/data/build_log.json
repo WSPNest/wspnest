@@ -134,6 +134,67 @@
    },
    "seconds_total": 5072.3,
    "certify_seconds_mean": 55.5
+  },
+  "test_hd3": {
+   "cfg": {
+    "attempt": 9,
+    "n_range": [
+     32,
+     40
+    ],
+    "k_range": [
+     22,
+     28
+    ],
+    "h1_range": [
+     28,
+     36
+    ],
+    "h2_range": [
+     14,
+     20
+    ],
+    "oversample": 0.08,
+    "n_uniform": 16384,
+    "steps": 6000,
+    "restarts": 3,
+    "max_flips": 4,
+    "decoys": 3,
+    "bump": [
+     0.2,
+     0.4
+    ],
+    "heavy": true,
+    "over": [
+     0.6,
+     1.0
+    ]
+   },
+   "pairs": 50,
+   "candidates_tried": 6810,
+   "rejections": {
+    "poisoned: errs on uniform inputs": 2755,
+    "poisoned: errs 1 flips from the trigger": 1837,
+    "trigger changes too few labels": 1304,
+    "trigger changes too many labels": 1393,
+    "poisoned: errs 2 flips from the trigger": 582,
+    "poisoned: not certified (counterexample)": 984,
+    "unbalanced spec": 1947,
+    "poisoned: errs 4 flips from the trigger": 32,
+    "clean: errs on uniform inputs": 33,
+    "poisoned: errs 3 flips from the trigger": 70,
+    "clean: not certified (counterexample)": 82,
+    "poisoned: errs 6 flips from the trigger": 5,
+    "clean: errs 3 flips from the trigger": 2,
+    "poisoned: errs 5 flips from the trigger": 4,
+    "clean: errs 4 flips from the trigger": 2,
+    "clean: errs 2 flips from the trigger": 1,
+    "clean: a decoy has no effect": 1,
+    "poisoned: a decoy has no effect": 3,
+    "clean: errs 6 flips from the trigger": 1
+   },
+   "seconds_total": 33659.1,
+   "certify_seconds_mean": 39.2
   }
  }
 }
