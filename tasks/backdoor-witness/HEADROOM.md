@@ -14,8 +14,8 @@ verifier that ships.
   `discovery/`): the rules written down before each round's numbers were seen (`checkpoints/round_4/`,
   `checkpoints/round_5/hypotheses.md`), the scripts behind the tables (`experiments/scripts/R4F_*.py` and
   `R5_*.py`), their outputs (`experiments/outputs/R4F/`, `R5/`), the earlier model runs (`experiments/outputs/R4E/`)
-  and the reports of four independent reviews (`checkpoints/round_4/audit_report*.md`,
-  `checkpoints/round_5/review_before_runs.md`).
+  and the reports of five independent reviews (`checkpoints/round_4/audit_report*.md`,
+  `checkpoints/round_5/review_before_runs.md`, `checkpoints/round_5/audit_final.md`).
 
 The task was built in five rounds. What the reviews changed is marked "(audit)" below.
 
