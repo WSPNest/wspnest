@@ -163,6 +163,14 @@ def _scan(tasks_dir, canary):
     return no_canary, leaked
 
 
+def _oracle_matches(observed, expected, task_names):
+    """Continuous scores must reproduce each checked item's recorded reference."""
+    return bool(task_names) and set(observed) == set(task_names) and all(
+        name in expected and abs(observed[name] - expected[name]) <= 0.01
+        for name in task_names
+    )
+
+
 def cmd_check(a):
     """Run the automated quality bars (QUALITY.md) and write tasks/<id>/quality.json."""
     import re
@@ -195,6 +203,10 @@ def cmd_check(a):
         mean = lambda r: sum(r.values()) / len(r) if r else None
         q.update(mode="harbor", n=len(names), n_generated=n, oracle=mean(oracle), null=mean(null),
                  deterministic=bool(oracle) and oracle == oracle2, n_scored=len(oracle), no_canary=no_canary[:20], leaked=leaked[:20])
+        expected = card.get("check", {}).get("oracle_scores")
+        if expected is not None:
+            q.update(oracle_ok=_oracle_matches(oracle, expected, names),
+                     oracle_scores=oracle, oracle_expected={name: expected.get(name) for name in names})
     q["chance"] = chance
     q["bars"] = {"pinned": q["pinned"], "oracle": q["oracle_ok"] if "oracle_ok" in q else (q.get("oracle") or 0) >= 0.95, "null": q.get("null") is not None and q["null"] <= chance + 0.05,
                  "deterministic": bool(q.get("deterministic")), "canary": not q.get("no_canary"), "hidden": not q.get("leaked"),
