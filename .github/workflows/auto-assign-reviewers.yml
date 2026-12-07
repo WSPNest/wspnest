@@ -36,7 +36,7 @@ jobs:
 
             // Parse max_reviewers and reviewers list from trusted base branch's .github/reviewers.yml
             const raw = fs.readFileSync('.github/reviewers.yml', 'utf8');
-            let maxReviewers = 2;
+            let maxReviewers = 3;
             const configured = [];
             for (const line of raw.split('\n')) {
               const stripped = line.replace(/#.*$/, '').trim();
@@ -126,7 +126,7 @@ jobs:
             }
 
             if (context.eventName === 'workflow_dispatch') {
-              const inputPr = '${{ github.event.inputs.pr_number }}'.trim();
+              const inputPr = String((context.payload.inputs && context.payload.inputs.pr_number) || '').trim();
               if (inputPr) {
                 const { data: pr } = await github.rest.pulls.get({
                   owner: context.repo.owner,
