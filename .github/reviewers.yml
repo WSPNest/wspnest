@@ -1,5 +1,8 @@
-# Maximum number of reviewers automatically requested per PR (merge requires 1 approval).
-max_reviewers: 2
+# Maximum number of reviewers automatically requested per ready-for-review PR.
+max_reviewers: 3
+
+# Minimum number of distinct non-author approving reviews required to merge.
+required_approvals: 2
 
 # Reviewer pool rotated deterministically per PR (PR author is always excluded).
 # Note: GitHub only allows requesting reviewers who have repository access.
