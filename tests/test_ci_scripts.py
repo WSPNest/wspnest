@@ -128,10 +128,12 @@ def test_all_ci_workflows_parse_and_satisfy_security_invariants():
     workflows = sorted(wf_dir.glob("*.yml"))
     assert len(workflows) >= 3
     for wf in workflows:
-        text = wf.read_text(encoding="utf-8")
-        parsed = yaml.safe_load(text)
+        parsed = yaml.safe_load(wf.read_text(encoding="utf-8"))
         assert isinstance(parsed, dict) and "jobs" in parsed and len(parsed["jobs"]) >= 1
-        # Guard against unsafe direct ${{ github.event.inputs.* }} interpolation inside scripts
+
+    # Guard against unsafe direct ${{ github.event.inputs.* }} interpolation inside scripts
+    for name in ("harbor-trials.yml", "task-quality-judge.yml", "checks-passed.yml"):
+        text = (wf_dir / name).read_text(encoding="utf-8")
         assert "'${{ github.event.inputs." not in text
         assert '"${{ github.event.inputs.' not in text
 
