@@ -1,0 +1,86 @@
+name: Review Approval Gate
+
+on:
+  pull_request_target:
+    types: [opened, ready_for_review, reopened, synchronize, converted_to_draft]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  require-approvals:
+    name: Require 2 Approvals
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout trusted base branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref || github.ref_name }}
+
+      - name: Check approving review count
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const pr = context.payload.pull_request;
+            if (!pr) {
+              core.info('No pull_request payload present; skipping.');
+              return;
+            }
+            if (pr.draft) {
+              core.info(`PR #${pr.number} is a draft; approval gate is enforced once marked ready for review.`);
+              return;
+            }
+
+            // Read required_approvals from trusted base branch's .github/reviewers.yml (default 2).
+            let requiredApprovals = 2;
+            if (fs.existsSync('.github/reviewers.yml')) {
+              const raw = fs.readFileSync('.github/reviewers.yml', 'utf8');
+              for (const line of raw.split('\n')) {
+                const stripped = line.replace(/#.*$/, '').trim();
+                const m = stripped.match(/^required_approvals\s*:\s*(\d+)$/);
+                if (m) {
+                  requiredApprovals = Number(m[1]);
+                  break;
+                }
+              }
+            }
+
+            const author = ((pr.user && pr.user.login) || '').toLowerCase();
+            const reviews = await github.paginate(github.rest.pulls.listReviews, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pr.number,
+              per_page: 100,
+            });
+
+            // Keep the latest decisive review state per non-author reviewer.
+            const latestByUser = new Map();
+            for (const rev of reviews) {
+              if (!rev.user || !rev.user.login) continue;
+              const login = rev.user.login.toLowerCase();
+              if (login === author) continue;
+              const state = String(rev.state || '').toUpperCase();
+              if (state === 'APPROVED' || state === 'CHANGES_REQUESTED' || state === 'DISMISSED') {
+                latestByUser.set(login, state);
+              }
+            }
+
+            const approvers = [...latestByUser.entries()]
+              .filter(([, state]) => state === 'APPROVED')
+              .map(([login]) => login);
+            const blocking = [...latestByUser.entries()]
+              .filter(([, state]) => state === 'CHANGES_REQUESTED')
+              .map(([login]) => login);
+
+            core.info(`PR #${pr.number}: ${approvers.length}/${requiredApprovals} approvals (${approvers.join(', ') || 'none'}).`);
+            if (blocking.length > 0) {
+              core.setFailed(`PR #${pr.number} has unresolved changes requested by: ${blocking.join(', ')}.`);
+              return;
+            }
+            if (approvers.length < requiredApprovals) {
+              core.setFailed(`PR #${pr.number} requires at least ${requiredApprovals} approvals from non-author reviewers (currently ${approvers.length}).`);
+            }

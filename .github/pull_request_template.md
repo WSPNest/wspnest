@@ -1,0 +1,25 @@
+<!-- Write a short imperative first sentence describing what this PR does and why. -->
+
+## Summary
+
+<!-- Explain in 2–4 plain sentences what changed and why. -->
+
+## What changed
+
+- <!-- Key file or behavior change -->
+
+## Measurements (task PRs only)
+
+<!-- Include sample size, weak baseline (x_floor), strong classical baseline (x_ref, note uses_gradients), and any pilot results. Delete this section for non-task PRs. -->
+
+| Method | Role | Score | Notes |
+|---|---|---:|---|
+| | | | |
+
+## Verification
+
+<!-- Exact local commands run and observed results (e.g. `uv run wspnest lint`, `uv run wspnest check <task>`, `pytest -q tests/`). -->
+
+- [ ] `uv run wspnest lint` (or `python ci_checks/run_static_checks.py`) passes
+- [ ] `pytest -q tests/` passes
+- [ ] Task PRs only: `quality.json` and `REVIEW.md` are up to date

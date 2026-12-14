@@ -1,0 +1,7 @@
+issues:
+  - id: CI-DEMO-001
+    date: "2026-12-14"
+    severity: info
+    status: open
+    affects_score: false
+    summary: "Synthetic CI smoke-test task; intended for workflow validation only, not benchmark admission."
