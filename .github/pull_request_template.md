@@ -6,7 +6,7 @@
 
 ## Source of Inspiration (task PRs only)
 
-<!-- Delete this section for non-task PRs. Briefly explain where this task idea comes from (paper, blog post, existing benchmark, or original synthetic/practical setup) and link relevant references. -->
+<!-- Delete this section for non-task PRs. Mention where this task idea comes from (paper, blog post, or benchmark with links), or write "N/A" if it is an original task. -->
 
 ## Scores (task PRs only)
 

@@ -247,9 +247,9 @@ def test_pr_description_check():
     bad = sc.check_pr_description("fix stuff", is_task_pr=False)
     assert not bad.passed
 
-    # Non-task PR passes with Summary only (no Scores, Inspiration, or Verification enforced)
+    # Non-task PR passes with a brief Summary only (no arbitrary char limit, no Scores/Inspiration enforced)
     good_non_task = sc.check_pr_description(
-        "## Summary\nUpdate static checks workflow so only task PRs require score tables.\n",
+        "## Summary\nFix typo in README.\n",
         is_task_pr=False,
     )
     assert good_non_task.passed
@@ -270,10 +270,10 @@ def test_pr_description_check():
     assert not res_blank.passed
     assert any("at least 2 numeric" in d for d in res_blank.details)
 
-    # Task PR with custom table columns passes cleanly
+    # Task PR with custom table columns and "N/A" Source of Inspiration passes cleanly
     good_task = sc.check_pr_description(
-        "## Summary\nAdd demo task for weight-space evaluation.\n\n"
-        "## Source of Inspiration\nAdapted from closed-form ridge rank-1 editing ideas.\n\n"
+        "## Summary\nAdd demo task.\n\n"
+        "## Source of Inspiration\nN/A\n\n"
         "## Scores\n"
         "| Baseline | Acc | Side-Effect |\n"
         "|---|---:|---:|\n"

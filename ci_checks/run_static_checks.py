@@ -608,11 +608,11 @@ def _count_scored_markdown_table_rows(text: str) -> int:
 def check_pr_description(body: str, *, is_task_pr: bool = False) -> CheckResult:
     """Verify PR descriptions: Summary on all PRs; Source of Inspiration + populated score table on task PRs only."""
     cleaned = _HTML_COMMENT_RE.sub("", body or "").strip()
-    if len(cleaned) < 40:
+    if not cleaned:
         return CheckResult(
             "pr description format",
             False,
-            ["PR description is empty or too short (< 40 chars); fill out .github/pull_request_template.md."],
+            ["PR description is empty; fill out .github/pull_request_template.md."],
         )
 
     lower = cleaned.lower()
