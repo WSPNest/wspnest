@@ -176,9 +176,9 @@ def test_all_ci_workflows_parse_and_satisfy_security_invariants():
     assert "'${{ github.event.inputs." not in trials_text
     assert '"${{ github.event.inputs.' not in trials_text
     assert "head_repo" in trials_text and "head_sha" in trials_text and "is_fork" in trials_text
-    # Enforces non-author maintainer check from default_branch:.github/reviewers.yml
+    # Enforces maintainer allowlist from default_branch:.github/reviewers.yml and k repeated trials
     assert ".github/reviewers.yml" in trials_text
-    assert "commenter === prAuthor" in trials_text
+    assert "k_attempts" in trials_text and '-k "$K_ATTEMPTS"' in trials_text
     # Enforces static preflight gate, /baselines, Modal env readiness, harbor analyze, and protected environment
     assert "run_static_checks.py" in trials_text
     assert "/baselines" in trials_text
