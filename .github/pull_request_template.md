@@ -19,7 +19,7 @@
 
 ## Verification
 
-<!-- Exact local commands run and observed results (e.g. `uv run wspnest lint`, `uv run wspnest check <task>`, `pytest -q tests/`). -->
+<!-- Exact local commands run and observed results (e.g. `uv run wspnest lint`, `uv run wspnest nop <task>`, `uv run wspnest oracle <task>`, `uv run wspnest baselines <task> --run`, `pytest -q tests/`). -->
 
 - [ ] `uv run wspnest lint` (or `python ci_checks/run_static_checks.py`) passes
 - [ ] `pytest -q tests/` passes

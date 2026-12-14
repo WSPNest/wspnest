@@ -1,4 +1,4 @@
-name: Harbor Trials (Oracle/NOP, Baselines, Cheat, Eval, Analyze)
+name: Harbor Trials (NOP, Oracle, Baselines, Cheat, Eval, Analyze)
 
 on:
   issue_comment:
@@ -10,7 +10,8 @@ on:
         required: true
         type: choice
         options:
-          - oracle-nop
+          - nop
+          - oracle
           - baselines
           - cheat
           - eval
@@ -59,7 +60,8 @@ jobs:
     if: >
       github.event_name == 'workflow_dispatch' ||
       (github.event.issue.pull_request &&
-       (startsWith(github.event.comment.body, '/oracle-nop') ||
+       (startsWith(github.event.comment.body, '/nop') ||
+        startsWith(github.event.comment.body, '/oracle') ||
         startsWith(github.event.comment.body, '/baselines') ||
         startsWith(github.event.comment.body, '/cheat') ||
         startsWith(github.event.comment.body, '/eval') ||
@@ -93,7 +95,7 @@ jobs:
         with:
           script: |
             const fs = require('fs');
-            const ALLOWED_MODES = new Set(['oracle-nop', 'baselines', 'cheat', 'eval', 'analyze']);
+            const ALLOWED_MODES = new Set(['nop', 'oracle', 'baselines', 'cheat', 'eval', 'analyze']);
             const ALLOWED_ENVS = new Set(['docker', 'modal']);
             const TASK_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
             const VARIANT_RE = /^[a-zA-Z0-9_-]{0,32}$/;
@@ -229,10 +231,10 @@ jobs:
                 ? reviewers.has(commenter)
                 : ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(assoc);
               const isCollaborator = ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(assoc);
-              const isFreeCpu = (mode === 'oracle-nop' || mode === 'baselines') && envBackend === 'docker';
+              const isFreeCpu = (mode === 'nop' || mode === 'oracle' || mode === 'baselines') && envBackend === 'docker';
 
               if (isFreeCpu) {
-                // Free CPU oracle-nop/baselines: allowed for maintainers AND same-repo PR authors/collaborators.
+                // Free CPU /nop, /oracle, and /baselines: allowed for maintainers AND same-repo PR authors/collaborators.
                 const authorAllowed = commenter === prAuthor && (!isFork || isCollaborator);
                 if (!isMaintainer && !authorAllowed) {
                   core.setFailed(`User @${commenter} is not authorized to run /${mode} on this PR.`);
@@ -295,9 +297,9 @@ jobs:
           DEFAULT_EVAL_MODEL: ${{ vars.WSPNEST_EVAL_MODEL || vars.WSPNEST_JUDGE_MODEL || '' }}
           DEFAULT_ANALYZE_MODEL: ${{ vars.WSPNEST_JUDGE_MODEL || '' }}
 
-  # Job 1: $0 free CPU verification (/oracle-nop and /baselines on docker). Zero secrets, author-accessible.
+  # Job 1: $0 free CPU verification (/nop, /oracle, and /baselines on docker). Zero secrets, author-accessible.
   run-free-trials:
-    name: Run Free CPU Trials (Oracle/NOP & Baselines)
+    name: Run Free CPU Trials (NOP, Oracle & Baselines)
     needs: parse-command
     if: needs.parse-command.outputs.needs_paid == 'false'
     runs-on: ubuntu-latest
@@ -349,24 +351,30 @@ jobs:
             PYTHONPATH=. python3 -m wspnest validate
           fi
 
-          if [ "$MODE" = "oracle-nop" ]; then
+          if [ "$MODE" = "nop" ] || [ "$MODE" = "oracle" ]; then
             OPTS=()
             if [ -n "$INPUT_LIMIT" ]; then OPTS+=(--opt "limit=$INPUT_LIMIT"); fi
             if [ -n "$INPUT_VARIANT" ]; then OPTS+=(--opt "variant=$INPUT_VARIANT"); fi
             PYTHONPATH=. python3 -m wspnest generate "$TASK_ID" --out .ci_harbor_tasks "${OPTS[@]}"
           fi
 
-      - name: Execute oracle-nop Harbor trials ($0 CPU, zero API secrets)
-        if: needs.parse-command.outputs.mode == 'oracle-nop'
+      - name: Execute no-op Harbor check ($0 CPU, zero API secrets)
+        if: needs.parse-command.outputs.mode == 'nop'
         run: |
           set -euo pipefail
-          mkdir -p .ci_harbor_jobs/oracle .ci_harbor_jobs/nop
+          mkdir -p .ci_harbor_jobs/nop
+          harbor run -p .ci_harbor_tasks -a nop -e docker -o .ci_harbor_jobs/nop -n 2 2>&1 | tee -a harbor_run.log
+
+      - name: Execute oracle Harbor check ($0 CPU, zero API secrets)
+        if: needs.parse-command.outputs.mode == 'oracle'
+        run: |
+          set -euo pipefail
+          mkdir -p .ci_harbor_jobs/oracle
           if find .ci_harbor_tasks -maxdepth 2 -type d -name solution | grep -q .; then
             harbor run -p .ci_harbor_tasks -a oracle -e docker -o .ci_harbor_jobs/oracle -n 2 2>&1 | tee -a harbor_run.log
           else
-            echo "Open-ended task without solution/; skipping oracle and running no-op check." | tee -a harbor_run.log
+            echo "Open-ended task without solution/; skipping oracle. Use /nop and /baselines instead." | tee -a harbor_run.log
           fi
-          harbor run -p .ci_harbor_tasks -a nop -e docker -o .ci_harbor_jobs/nop -n 2 2>&1 | tee -a harbor_run.log
 
       - name: Execute task baselines verification ($0 CPU, zero API secrets)
         if: needs.parse-command.outputs.mode == 'baselines'
@@ -378,8 +386,10 @@ jobs:
             PYTHONPATH=. python3 "tasks/$TASK_ID/lib/baselines.py" | tee baselines_output.txt
           elif [ -f "tasks/$TASK_ID/baselines.py" ]; then
             PYTHONPATH=. python3 "tasks/$TASK_ID/baselines.py" | tee baselines_output.txt
+          elif PYTHONPATH=. python3 -m wspnest baselines --help >/dev/null 2>&1; then
+            PYTHONPATH=. python3 -m wspnest baselines "$TASK_ID" | tee baselines_output.txt
           else
-            PYTHONPATH=. python3 -m wspnest check "$TASK_ID" | tee baselines_output.txt
+            echo "No runnable baselines.py found for $TASK_ID; inspect task.yaml baselines." | tee baselines_output.txt
           fi
 
       - name: Render summary
@@ -389,7 +399,7 @@ jobs:
           HEAD_SHA: ${{ needs.parse-command.outputs.head_sha }}
         run: |
           set -euo pipefail
-          if [ "$MODE" = "oracle-nop" ]; then
+          if [ "$MODE" = "nop" ] || [ "$MODE" = "oracle" ]; then
             CARD_ARGS=()
             if [ -f "tasks/$TASK_ID/task.yaml" ]; then CARD_ARGS=(--task-card "tasks/$TASK_ID/task.yaml"); fi
             LOG_ARGS=()
@@ -403,12 +413,19 @@ jobs:
               "${LOG_ARGS[@]}" \
               --out trial_summary.md
           else
+            SHORT_SHA="${HEAD_SHA:0:7}"
             {
-              echo "<!-- wspnest-harbor-trials -->"
-              echo "## WSPNest Baselines Verification (\`$TASK_ID\`)"
-              echo '```'
+              echo "<!-- wspnest-harbor-baselines -->"
+              if [ -n "$SHORT_SHA" ]; then echo "<!-- wspnest-sha:$SHORT_SHA -->"; fi
+              echo "### Baselines Verification (\`$TASK_ID\`)"
+              echo ""
+              echo '```text'
               tail -n 60 baselines_output.txt
               echo '```'
+              if [ -n "$SHORT_SHA" ]; then
+                echo ""
+                echo "<sub>Commit <code>$SHORT_SHA</code>. Updates automatically in place.</sub>"
+              fi
             } > trial_summary.md
           fi
 
@@ -426,20 +443,39 @@ jobs:
         if: needs.parse-command.outputs.pr_number != ''
         env:
           PR_NUMBER: ${{ needs.parse-command.outputs.pr_number }}
+          MODE: ${{ needs.parse-command.outputs.mode }}
+          HEAD_SHA: ${{ needs.parse-command.outputs.head_sha }}
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
-            const marker = '<!-- wspnest-harbor-trials -->';
+            const mode = process.env.MODE;
+            const marker = mode === 'nop'
+              ? '<!-- wspnest-harbor-nop -->'
+              : (mode === 'oracle' ? '<!-- wspnest-harbor-oracle -->' : '<!-- wspnest-harbor-baselines -->');
             const body = fs.readFileSync('trial_summary.md', 'utf8');
             const issue_number = Number(process.env.PR_NUMBER);
+            const shortSha = (process.env.HEAD_SHA || '').slice(0, 7);
+            const shaTag = shortSha ? `<!-- wspnest-sha:${shortSha} -->` : '';
             const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number,
               per_page: 100,
             });
-            const existing = comments.find(c => c.body && c.body.includes(marker));
+            for (const c of comments) {
+              if (!c.body || !c.body.includes(marker)) continue;
+              if (shaTag && c.body.includes(shaTag)) continue;
+              try {
+                await github.graphql(
+                  `mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { minimizedComment { isMinimized } } }`,
+                  { id: c.node_id }
+                );
+              } catch (_) {}
+            }
+            const existing = shaTag
+              ? comments.find(c => c.body && c.body.includes(marker) && c.body.includes(shaTag))
+              : comments.find(c => c.body && c.body.includes(marker));
             if (existing) {
               await github.rest.issues.updateComment({
                 owner: context.repo.owner,
@@ -467,7 +503,7 @@ jobs:
       - name: Reject secret-bearing runs on untrusted fork PRs
         if: needs.parse-command.outputs.is_fork == 'true'
         run: |
-          echo "::error::Secret-bearing modes (/cheat, /eval, or env=modal) cannot execute untrusted fork PR code with provider API keys or Modal tokens. Run free /oracle-nop or /baselines on fork PRs, or mirror the branch after review."
+          echo "::error::Secret-bearing modes (/cheat, /eval, or env=modal) cannot execute untrusted fork PR code with provider API keys or Modal tokens. Run free /nop, /oracle, or /baselines on fork PRs, or mirror the branch after review."
           exit 1
 
       - name: Checkout immutable target commit
@@ -526,6 +562,7 @@ jobs:
 
       - name: Execute Harbor trials (docker or Modal cloud GPU)
         env:
+          TASK_ID: ${{ steps.gen.outputs.task_id }}
           HARBOR_ENV: ${{ needs.parse-command.outputs.env_backend }}
           MODE: ${{ needs.parse-command.outputs.mode }}
           K_ATTEMPTS: ${{ needs.parse-command.outputs.k_attempts }}
@@ -559,13 +596,22 @@ jobs:
           PY
           fi
 
-          if [ "$MODE" = "oracle-nop" ]; then
+          if [ "$MODE" = "nop" ]; then
+            harbor run -p .ci_harbor_tasks -a nop -e "$HARBOR_ENV" -o .ci_harbor_jobs/nop -n 2 2>&1 | tee -a harbor_run.log
+          elif [ "$MODE" = "oracle" ]; then
             if find .ci_harbor_tasks -maxdepth 2 -type d -name solution | grep -q .; then
               harbor run -p .ci_harbor_tasks -a oracle -e "$HARBOR_ENV" -o .ci_harbor_jobs/oracle -n 2 2>&1 | tee -a harbor_run.log
             else
-              echo "Open-ended task without solution/; skipping oracle and running no-op check." | tee -a harbor_run.log
+              echo "Open-ended task without solution/; skipping oracle. Use /nop and /baselines instead." | tee -a harbor_run.log
             fi
-            harbor run -p .ci_harbor_tasks -a nop -e "$HARBOR_ENV" -o .ci_harbor_jobs/nop -n 2 2>&1 | tee -a harbor_run.log
+          elif [ "$MODE" = "baselines" ]; then
+            if [ -f "tasks/$TASK_ID/lib/baselines.py" ]; then
+              PYTHONPATH=. python3 "tasks/$TASK_ID/lib/baselines.py" | tee baselines_output.txt
+            elif [ -f "tasks/$TASK_ID/baselines.py" ]; then
+              PYTHONPATH=. python3 "tasks/$TASK_ID/baselines.py" | tee baselines_output.txt
+            else
+              PYTHONPATH=. python3 -m wspnest baselines "$TASK_ID" | tee baselines_output.txt
+            fi
           else
             MODEL_ARGS=()
             if [ -n "$MODEL" ]; then MODEL_ARGS=(-m "$MODEL"); fi
@@ -574,6 +620,7 @@ jobs:
 
       - name: Audit trajectories (wspnest audit + native harbor analyze)
         id: audit
+        if: needs.parse-command.outputs.mode == 'eval' || needs.parse-command.outputs.mode == 'cheat'
         continue-on-error: true
         env:
           TASK_ID: ${{ steps.gen.outputs.task_id }}
@@ -637,6 +684,23 @@ jobs:
           ALLOW_INTERNET: ${{ steps.audit.outputs.allow_internet }}
         run: |
           set -euo pipefail
+          if [ "$MODE" = "baselines" ]; then
+            SHORT_SHA="${HEAD_SHA:0:7}"
+            {
+              echo "<!-- wspnest-harbor-baselines -->"
+              if [ -n "$SHORT_SHA" ]; then echo "<!-- wspnest-sha:$SHORT_SHA -->"; fi
+              echo "### Baselines Verification (\`$TASK_ID\`)"
+              echo ""
+              echo '```text'
+              tail -n 60 baselines_output.txt
+              echo '```'
+              if [ -n "$SHORT_SHA" ]; then
+                echo ""
+                echo "<sub>Commit <code>$SHORT_SHA</code>. Updates automatically in place.</sub>"
+              fi
+            } > trial_summary.md
+            exit 0
+          fi
           AUDIT_ARGS=()
           if [ -f audit_report.json ]; then AUDIT_ARGS=(--audit-json audit_report.json); fi
           CARD_ARGS=()
@@ -688,12 +752,14 @@ jobs:
         if: needs.parse-command.outputs.pr_number != ''
         env:
           PR_NUMBER: ${{ needs.parse-command.outputs.pr_number }}
+          MODE: ${{ needs.parse-command.outputs.mode }}
           HEAD_SHA: ${{ needs.parse-command.outputs.head_sha }}
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
             const issue_number = Number(process.env.PR_NUMBER);
+            const mode = process.env.MODE;
             const shortSha = (process.env.HEAD_SHA || '').slice(0, 7);
             const shaTag = shortSha ? `<!-- wspnest-sha:${shortSha} -->` : '';
 
@@ -734,7 +800,12 @@ jobs:
               }
             }
 
-            await upsertSticky('<!-- wspnest-harbor-trials -->', fs.readFileSync('trial_summary.md', 'utf8'));
+            const primaryMarker = mode === 'nop'
+              ? '<!-- wspnest-harbor-nop -->'
+              : (mode === 'oracle'
+                ? '<!-- wspnest-harbor-oracle -->'
+                : (mode === 'baselines' ? '<!-- wspnest-harbor-baselines -->' : '<!-- wspnest-harbor-trials -->'));
+            await upsertSticky(primaryMarker, fs.readFileSync('trial_summary.md', 'utf8'));
             if (fs.existsSync('trajectory_analysis.md')) {
               await upsertSticky('<!-- wspnest-trajectory-analysis -->', fs.readFileSync('trajectory_analysis.md', 'utf8'));
             }
