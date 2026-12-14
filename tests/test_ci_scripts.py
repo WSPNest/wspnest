@@ -143,6 +143,7 @@ def test_render_trial_summary_v06_task_mean_retention_and_audit(tmp_path: Path):
     assert "Retention `m`:** **1.000**" in md
     assert "Final (`s × m`):** **0.900**" in md
     assert "Headroom (`H >= 3σ`)" in md
+    assert "`x_bound=1.000`" in md and "``" not in md
     assert "FLAGGED (1)" in md
 
 
@@ -186,6 +187,13 @@ def test_all_ci_workflows_parse_and_satisfy_security_invariants():
     assert trials_yaml["jobs"]["run-agent-trials"]["environment"] == "maintainer-trials"
     assert "ANTHROPIC_API_KEY" not in yaml.safe_dump(trials_yaml["jobs"]["run-free-trials"])
     assert "MODAL_TOKEN_ID" not in yaml.safe_dump(trials_yaml["jobs"]["run-free-trials"])
+
+    # Verify backend defaults & short model aliases file exists and parses cleanly
+    defaults_cfg = yaml.safe_load((ROOT / ".github" / "harbor-run-defaults.yml").read_text(encoding="utf-8"))
+    assert defaults_cfg["defaults"]["agent"] == "terminus-2"
+    assert "sonnet" in defaults_cfg["model_aliases"]
+    assert "cheat-trial-prompt.md" in trials_text
+    assert "job.log" in trials_text
 
     # Verify WSP Harbor trajectory-analysis TOML rubric parses cleanly
     import tomllib

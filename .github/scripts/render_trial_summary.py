@@ -440,7 +440,7 @@ def render_markdown(
 
     if anchors is not None:
         form = "Eq. 1 power-law" if anchors["bounded"] else "unbounded sigmoid"
-        bound_str = f"`{anchors['x_bound']:.3f}`" if anchors["bounded"] else "unbounded"
+        bound_str = f"{anchors['x_bound']:.3f}" if anchors["bounded"] else "unbounded"
         grad_note = ""
         if anchors.get("ref_uses_gradients") is not None:
             grad_note = f", uses_gradients={anchors['ref_uses_gradients']}"
