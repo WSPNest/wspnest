@@ -153,20 +153,27 @@ jobs:
           if text.startswith("```"):
               text = "\n".join(text.splitlines()[1:-1]).strip()
           rows = json.loads(text)
-          passed = sum(1 for r in rows if r.get("verdict") == "PASS")
+          table_rows = []
+          passed = 0
+          for r in rows:
+              q = str(r.get("quote", ""))
+              is_pass = r.get("verdict") == "PASS"
+              reason = str(r.get("reason", "")).replace("|", "/")
+              if is_pass and not (len(q.strip()) >= 8 and q in review_md):
+                  is_pass = False
+                  reason = f"[unverified quote] {reason}"
+              if is_pass:
+                  passed += 1
+              verdict_badge = "✅" if is_pass else "❌"
+              table_rows.append(f"| `{r['id']}` | {verdict_badge} | {reason} |")
           failed = len(rows) - passed
           lines = [
               f"✅ **{passed} passed** · ❌ **{failed} failed** (`{os.environ['JUDGE_MODEL']}`)",
               "",
-              "| Criterion | Verdict | Reason | Verified |",
-              "|---|---|---|---|",
+              "| Criterion | Verdict | Reason |",
+              "|---|---|---|",
+              *table_rows,
           ]
-          for r in rows:
-              q = str(r.get("quote", ""))
-              is_pass = r.get("verdict") == "PASS"
-              verdict_badge = "✅" if is_pass else "❌"
-              verified = "✅" if (len(q.strip()) >= 8 and q in review_md) else ("-" if not is_pass else "❌")
-              lines.append(f"| `{r['id']}` | {verdict_badge} | {str(r.get('reason','')).replace('|', '/')} | {verified} |")
           Path("demo_judge.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
           PY
 

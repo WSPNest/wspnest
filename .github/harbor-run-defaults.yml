@@ -12,12 +12,15 @@ defaults:
   analyze: true
   analyze_model: sonnet
 
-# Short model aliases accepted as bare positional tokens (e.g. `/eval opus`, `/eval gpt gpu`)
-# or via `model=<alias>`. Full `<provider>/<model>` IDs also work directly.
+# Latest frontier model aliases accepted as bare positional tokens
+# (e.g. `/eval sonnet`, `/eval opus k=4`, `/eval gpt gpu`) or via `model=<alias>`.
+# Full `<provider>/<model>` IDs also work directly.
 model_aliases:
   sonnet: anthropic/claude-sonnet-5-5
-  opus: anthropic/claude-opus-4-6
-  haiku: anthropic/claude-haiku-4-5
-  gpt: openai/gpt-5.4
-  codex: openai/gpt-5.4
-  gemini: gemini/gemini-2.5-pro
+  opus: anthropic/claude-opus-5-5
+  haiku: anthropic/claude-haiku-5-5
+  fable: anthropic/claude-fable-5-2
+  gpt: openai/gpt-6.3-astra
+  sol: openai/gpt-6.2-sol
+  gemini: gemini/gemini-4-carbon
+  neon: gemini/gemini-4-neon

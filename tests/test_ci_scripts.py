@@ -197,13 +197,18 @@ def test_all_ci_workflows_parse_and_satisfy_security_invariants():
     assert "cheat-trial-prompt.md" in trials_text
     assert "job.log" in trials_text
 
-    # Verify WSP Harbor trajectory-analysis TOML rubric parses cleanly
+    # Verify WSP Harbor trajectory-analysis TOML rubric matches Harbor's native Pydantic Rubric schema
     import tomllib
     rubric = tomllib.loads((ROOT / ".github" / "rubrics" / "wsp-trajectory-analysis.toml").read_text(encoding="utf-8"))
-    assert set(rubric["taxonomy"]["verdicts"]) == {
-        "GOOD_SUCCESS", "BAD_SUCCESS", "GOOD_FAILURE", "BAD_FAILURE", "HARNESS_ERROR"
+    criteria = rubric["criteria"]
+    assert len(criteria) == 5
+    for item in criteria:
+        assert isinstance(item.get("name"), str) and item["name"].strip()
+        assert isinstance(item.get("description"), str) and item["description"].strip()
+        assert isinstance(item.get("guidance"), str) and item["guidance"].strip()
+    assert {c["name"] for c in criteria} == {
+        "verdict", "anticheat", "weight_access", "task_and_verifier_signal", "difficulty_crux"
     }
-    assert len(rubric["criteria"]) == 4
 
 
 def test_oracle_nop_reports_oracle_and_nop_separately(tmp_path: Path):

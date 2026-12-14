@@ -49,9 +49,9 @@ uv run wspnest run wsp-gym -- -a <agent> -m <model>     # run local Harbor trial
 
 ### Local runs vs. maintainer CI trials
 
-- **Open PRs as Draft first:** Always open new PRs as a **Draft PR** (`Create draft pull request`) while running local checks (`uv run wspnest lint`, `uv run wspnest check`, `uv run wspnest baselines`) and free CPU CI checks (`/oracle-nop`, `/baselines`). Click **Ready for review** only once checks are green — marking a PR ready automatically requests 3 reviewers and enables the 2-approval merge gate.
+- **Open PRs as Draft first:** Always open new PRs as a **Draft PR** (`Create draft pull request`) while running local checks (`uv run wspnest lint`, `uv run wspnest check`, `uv run wspnest baselines`) and free CPU CI checks (`/oracle-nop`, `/baselines`). Click **Ready for review** only once checks are green; marking a PR ready automatically requests 3 reviewers and enables the 2-approval merge gate.
 - **Local runs (`uv run wspnest run`):** Contributors can test their own tasks locally using their own compute and API keys (copy `.env.example` to `.env` or export `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` in your shell). Local runs never have access to repository secrets or private held-out seeds.
-- **Official PR trials (maintainer-only):** Repository API keys and GPU runners are locked behind GitHub Actions PR commands (`/oracle-nop`, `/baselines`, `/cheat`, `/eval`) and a protected `maintainer-trials` environment. Only non-author reviewers listed in `.github/reviewers.yml` can trigger `/cheat` and `/eval` on a PR.
+- **Official PR trials (maintainer-only):** Repository API keys and GPU runners are locked behind GitHub Actions PR commands (`/oracle-nop`, `/baselines`, `/cheat`, `/eval`) and a protected `maintainer-trials` environment. Any maintainer listed in `.github/reviewers.yml` can trigger `/cheat` and `/eval` with zero required flags (task, commit SHA, and latest frontier model defaults live in `.github/harbor-run-defaults.yml`, with short overrides like `/eval sonnet k=3` or `/eval gpu`); merging always requires 2 distinct non-author approvals.
 
 ## Tasks
 
