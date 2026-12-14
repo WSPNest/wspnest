@@ -239,29 +239,30 @@ def test_workflow_yaml_parses():
     tpl = ROOT / ".github" / "pull_request_template.md"
     assert tpl.is_file()
     tpl_text = tpl.read_text(encoding="utf-8")
-    assert "## Summary" in tpl_text and "## Scores" in tpl_text and "## Checklist" in tpl_text
-    assert "## Verification" not in tpl_text
+    assert "## Summary" in tpl_text and "## Source of Inspiration" in tpl_text and "## Scores" in tpl_text
+    assert "## Verification" not in tpl_text and "## Checklist" not in tpl_text
 
 
 def test_pr_description_check():
     bad = sc.check_pr_description("fix stuff", is_task_pr=False)
     assert not bad.passed
 
-    # Non-task PR passes with Summary only (no Verification section required)
+    # Non-task PR passes with Summary only (no Scores, Inspiration, or Verification enforced)
     good_non_task = sc.check_pr_description(
-        "## Summary\nUpdate static checks workflow so task PRs require score tables.\n",
+        "## Summary\nUpdate static checks workflow so only task PRs require score tables.\n",
         is_task_pr=False,
     )
     assert good_non_task.passed
 
-    # Task PR missing a Scores/Baselines section fails
-    missing_scores = sc.check_pr_description(
+    # Task PR missing Source of Inspiration and Scores fails
+    missing_task_sections = sc.check_pr_description(
         "## Summary\nAdd a new write task for testing neural weight surgery.\n",
         is_task_pr=True,
     )
-    assert not missing_scores.passed
-    assert any("Scores / Baselines" in d for d in missing_scores.details)
-    assert any("Markdown score table" in d for d in missing_scores.details)
+    assert not missing_task_sections.passed
+    assert any("Source of Inspiration" in d for d in missing_task_sections.details)
+    assert any("Scores" in d for d in missing_task_sections.details)
+    assert any("Markdown score table" in d for d in missing_task_sections.details)
 
     # Task PR with unfilled blank template table (no numbers) fails
     blank_template = (ROOT / ".github" / "pull_request_template.md").read_text(encoding="utf-8")
@@ -269,14 +270,15 @@ def test_pr_description_check():
     assert not res_blank.passed
     assert any("at least 2 numeric" in d for d in res_blank.details)
 
-    # Task PR with populated Markdown score table (no Verification needed) passes
+    # Task PR with custom table columns passes cleanly
     good_task = sc.check_pr_description(
         "## Summary\nAdd demo task for weight-space evaluation.\n\n"
+        "## Source of Inspiration\nAdapted from closed-form ridge rank-1 editing ideas.\n\n"
         "## Scores\n"
-        "| Method | Role | Uses Gradients | Score | Retention |\n"
-        "|---|---|---|---:|---:|\n"
-        "| No-Op | Weak (`x_floor`) | No | 0.000 | 1.000 |\n"
-        "| Ridge classical | Strong (`x_ref`) | No | 0.206 | 1.000 |\n",
+        "| Baseline | Acc | Side-Effect |\n"
+        "|---|---:|---:|\n"
+        "| No-Op | 0.000 | 1.000 |\n"
+        "| Ridge classical | 0.206 | 1.000 |\n",
         is_task_pr=True,
     )
     assert good_task.passed, good_task.details

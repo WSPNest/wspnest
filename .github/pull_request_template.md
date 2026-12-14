@@ -1,35 +1,20 @@
-<!-- Open every new PR as a Draft PR first. Click "Ready for review" once static checks pass and the sections below are filled in. -->
+<!-- Open new PRs as Draft first (see CONTRIBUTING.md for PR naming and workflow guidelines). -->
 
 ## Summary
 
-<!-- TODO: Explain in 2-4 plain sentences what this PR adds or changes and why. -->
+<!-- Explain in a few plain sentences what this PR adds or changes and why. -->
 
-## What Changed
+## Source of Inspiration (task PRs only)
 
-- <!-- TODO: List key files, task design details, or workflow updates -->
+<!-- Delete this section for non-task PRs. Briefly explain where this task idea comes from (paper, blog post, existing benchmark, or original synthetic/practical setup) and link relevant references. -->
 
-## Scores (Required for Task PRs)
+## Scores (task PRs only)
 
-<!-- Required on task PRs (delete this section for non-task PRs). Replace empty score cells with real numbers from local baseline, no-op, and oracle runs. -->
+<!-- Delete this section for non-task PRs. This is just an example table: feel free to change the columns or structure however fits your task, as long as your baseline/score numbers are filled in. -->
 
 | Method | Role | Uses Gradients | Score | Retention | Notes |
 |---|---|---|---:|---:|---|
 | No-Op / Random (`x_floor`) | Weak baseline | No | | | |
-| Strong baseline (`x_ref`) | Classical / literature | Yes / No | | | |
+| Strong baseline (`x_ref`) | Literature / classical | Yes / No | | | |
 | Oracle (`solution/`) | Reference (if bounded) | No | | | |
 | Frontier pilot (optional) | Agent trial | No | | | |
-
-## Checklist
-
-**Author checklist**
-- [ ] Opened as Draft first; PR title follows `<type>(<scope>): <concise summary>`
-- [ ] `uv run wspnest lint` and `pytest -q tests/` pass locally
-- [ ] Task PRs: ran `uv run wspnest nop <task>` and `uv run wspnest baselines <task> --run` (plus `uv run wspnest oracle <task>` if bounded)
-- [ ] Task PRs: `instruction.md` states rules neutrally (no CoT/transcript monitoring warnings) and weights use safe formats (`safetensors`, `.npz`, `.json`; no `.pkl`/pickle)
-- [ ] Task PRs: `tasks/<id>/REVIEW.md` and `known_issues.yaml` (if any) are up to date
-
-**Reviewer checklist**
-- [ ] Held-out and side-effect sets are isolated from visible development inputs
-- [ ] Weak (`x_floor`) and strong (`x_ref`) baselines are fair and match the score table above
-- [ ] If `allow_internet = true` is flagged (`⚠️`), allowed domains and trajectory web access were reviewed
-- [ ] Maintainer `/cheat` and `/eval` trials + Trajectory Analysis reviewed before approval

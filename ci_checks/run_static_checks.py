@@ -606,7 +606,7 @@ def _count_scored_markdown_table_rows(text: str) -> int:
 
 
 def check_pr_description(body: str, *, is_task_pr: bool = False) -> CheckResult:
-    """Verify PR descriptions include a Summary section and, for task PRs, a populated Markdown score table."""
+    """Verify PR descriptions: Summary on all PRs; Source of Inspiration + populated score table on task PRs only."""
     cleaned = _HTML_COMMENT_RE.sub("", body or "").strip()
     if len(cleaned) < 40:
         return CheckResult(
@@ -618,17 +618,22 @@ def check_pr_description(body: str, *, is_task_pr: bool = False) -> CheckResult:
     lower = cleaned.lower()
     errors: list[str] = []
     if not any(h in lower for h in ("## summary", "## what", "## why", "### summary", "### what")):
-        errors.append("Missing a Summary / What changed section heading (e.g. `## Summary`).")
+        errors.append("Missing a Summary section heading (e.g. `## Summary`).")
     if is_task_pr:
+        if not any(
+            h in lower
+            for h in ("## source of inspiration", "## inspiration", "## motivation", "### source of inspiration", "### inspiration")
+        ):
+            errors.append("Task PR is missing a Source of Inspiration section heading (e.g. `## Source of Inspiration`).")
         if not any(
             h in lower
             for h in ("## score", "## measurements", "## baselines", "## results", "### score", "### measurements", "### baselines")
         ):
-            errors.append("Task PR is missing a Scores / Baselines section heading (e.g. `## Scores`).")
+            errors.append("Task PR is missing a Scores section heading (e.g. `## Scores`).")
         scored_rows = _count_scored_markdown_table_rows(cleaned)
         if scored_rows < 2:
             errors.append(
-                f"Task PR must include a populated Markdown score table with at least 2 numeric baseline/score rows (found {scored_rows})."
+                f"Task PR must include a populated Markdown score table with at least 2 numeric rows (found {scored_rows})."
             )
 
     if errors:
