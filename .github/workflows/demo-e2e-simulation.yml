@@ -271,9 +271,24 @@ jobs:
           if [ -n "$JOB_LOG" ]; then
             JOB_DIR=$(dirname "$JOB_LOG")
           fi
-          PYTHONPATH=. python3 -m wspnest audit "${JOB_DIR:-.demo_eval_jobs}" --task-card tasks/ci-demo-wsp/task.yaml --json-out audit_report.json || true
+          RUBRIC_PATH=".github/rubrics/wsp-trajectory-analysis.toml"
+          NET_ARGS=()
+          NET_AUDIT=()
+          if [ -f .github/scripts/prepare_analysis_rubric.py ]; then
+            PREP_OUT=$(python3 .github/scripts/prepare_analysis_rubric.py \
+              --base-rubric "$RUBRIC_PATH" \
+              --out-rubric .demo_effective_rubric.toml \
+              --harbor-dir .demo_eval_tasks \
+              --task-card tasks/ci-demo-wsp/task.yaml || echo "allow_internet=false")
+            if echo "$PREP_OUT" | grep -q "allow_internet=true"; then
+              NET_ARGS=(--allow-internet)
+              NET_AUDIT=(--allow-internet)
+            fi
+            if [ -f .demo_effective_rubric.toml ]; then RUBRIC_PATH=".demo_effective_rubric.toml"; fi
+          fi
+          PYTHONPATH=. python3 -m wspnest audit "${JOB_DIR:-.demo_eval_jobs}" --task-card tasks/ci-demo-wsp/task.yaml "${NET_AUDIT[@]}" --json-out audit_report.json || true
           if [ -n "$JOB_DIR" ] && harbor analyze --help >/dev/null 2>&1; then
-            harbor analyze "$JOB_DIR" -m "$MODEL_RESOLVED" -r .github/rubrics/wsp-trajectory-analysis.toml > harbor_analyze.md 2>&1 || true
+            harbor analyze "$JOB_DIR" -m "$MODEL_RESOLVED" -r "$RUBRIC_PATH" > harbor_analyze.md 2>&1 || true
           fi
           AUDIT_ARGS=()
           if [ -f audit_report.json ]; then AUDIT_ARGS=(--audit-json audit_report.json); fi
@@ -289,6 +304,7 @@ jobs:
             --task-card tasks/ci-demo-wsp/task.yaml \
             "${AUDIT_ARGS[@]}" \
             "${LOG_ARGS[@]}" \
+            "${NET_ARGS[@]}" \
             --out demo_eval_scoreboard.md
 
           if [ -s harbor_analyze.md ]; then
@@ -300,6 +316,7 @@ jobs:
               "${SEARCH_ARGS[@]}" \
               --model "$MODEL_RESOLVED" \
               --head-sha "$HEAD_SHA" \
+              "${NET_ARGS[@]}" \
               --out demo_trajectory_analysis.md
           fi
 

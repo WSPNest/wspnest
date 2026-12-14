@@ -23,4 +23,4 @@
 
 - [ ] `uv run wspnest lint` (or `python ci_checks/run_static_checks.py`) passes
 - [ ] `pytest -q tests/` passes
-- [ ] Task PRs only: `quality.json` and `REVIEW.md` are up to date
+- [ ] Task PRs only: `quality.json` and `REVIEW.md` are up to date, prompts state rules neutrally (no CoT/transcript monitoring warnings), and weights use safe formats (`safetensors`, `.npz`, `.json`; no `.pkl`/pickle)

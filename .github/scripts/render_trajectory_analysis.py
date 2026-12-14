@@ -194,6 +194,7 @@ def render_analysis_markdown(
     model: str = "",
     head_sha: str = "",
     raw_fallback: str = "",
+    allow_internet: bool = False,
     marker: str = "<!-- wspnest-trajectory-analysis -->",
 ) -> str:
     short_sha = head_sha[:7] if head_sha else ""
@@ -201,6 +202,11 @@ def render_analysis_markdown(
     if short_sha:
         lines.append(f"<!-- wspnest-sha:{short_sha} -->")
     lines.extend([f"### Trajectory Analysis (`{task_id}`)", ""])
+    if allow_internet:
+        lines.extend([
+            "> ⚠️ **Internet enabled (`allow_internet = true`):** Deep website and domain access audit (`network_and_web_access`) is active.",
+            "",
+        ])
 
     has_structured = bool(parsed and (parsed.get("summary") or parsed.get("trials")))
     if not has_structured:
@@ -263,6 +269,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--search-dir", type=Path, default=None, help="Optional directory to search for `analysis.json`.")
     ap.add_argument("--model", default="")
     ap.add_argument("--head-sha", default="")
+    ap.add_argument("--allow-internet", action="store_true", help="Flag that the agent container ran with allow_internet = true.")
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args(argv)
 
@@ -295,6 +302,7 @@ def main(argv: list[str] | None = None) -> int:
         model=args.model,
         head_sha=args.head_sha,
         raw_fallback=raw_text,
+        allow_internet=args.allow_internet,
     )
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
