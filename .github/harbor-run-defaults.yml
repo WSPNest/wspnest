@@ -1,4 +1,7 @@
-# Backend defaults for WSPNest Harbor CI trials.
+# Backend defaults and slash-command aliases for WSPNest Harbor CI trials.
+# Shared Harbor job settings (n_samples, timeout_multiplier, retry, verifier,
+# default agent) live in repo-root `official-config.yaml`, which is passed via
+# `harbor run -c official-config.yaml` in CI and bundled into Harbor Hub releases.
 # Comment bare `/nop`, `/oracle`, `/baselines`, `/cheat`, `/eval`, or `/analyze`
 # with zero flags; changed tasks and the PR head SHA are auto-detected.
 

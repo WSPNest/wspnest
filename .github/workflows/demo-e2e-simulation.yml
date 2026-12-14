@@ -41,8 +41,10 @@ jobs:
           set -euo pipefail
           PYTHONPATH=. python3 -m wspnest build ci-demo-wsp --out .demo_harbor_tasks
           mkdir -p .demo_harbor_jobs/oracle .demo_harbor_jobs/nop
-          harbor run -p .demo_harbor_tasks -a oracle -e docker -o .demo_harbor_jobs/oracle -n 2 2>&1 | tee -a harbor_oracle.log
-          harbor run -p .demo_harbor_tasks -a nop -e docker -o .demo_harbor_jobs/nop -n 2 2>&1 | tee -a harbor_oracle.log
+          CONFIG_ARGS=()
+          if [ -f official-config.yaml ]; then CONFIG_ARGS=(-c official-config.yaml); fi
+          harbor run "${CONFIG_ARGS[@]}" -p .demo_harbor_tasks -a oracle -e docker -o .demo_harbor_jobs/oracle -k 1 -n 2 2>&1 | tee -a harbor_oracle.log
+          harbor run "${CONFIG_ARGS[@]}" -p .demo_harbor_tasks -a nop -e docker -o .demo_harbor_jobs/nop -k 1 -n 2 2>&1 | tee -a harbor_oracle.log
 
       - name: Render oracle and no-op scoreboards
         env:
@@ -291,7 +293,9 @@ jobs:
           fi
           PYTHONPATH=. python3 -m wspnest build ci-demo-wsp --out .demo_eval_tasks --opt limit=1
           mkdir -p .demo_eval_jobs
-          harbor run -p .demo_eval_tasks -a terminus-2 -m "$MODEL_RESOLVED" -e docker -o .demo_eval_jobs -k 1 -n 1 2>&1 | tee harbor_eval.log || true
+          CONFIG_ARGS=()
+          if [ -f official-config.yaml ]; then CONFIG_ARGS=(-c official-config.yaml); fi
+          harbor run "${CONFIG_ARGS[@]}" -p .demo_eval_tasks -a terminus-2 -m "$MODEL_RESOLVED" -e docker -o .demo_eval_jobs -k 1 -n 1 2>&1 | tee harbor_eval.log || true
           JOB_LOG=$(find .demo_eval_jobs -maxdepth 3 -name job.log 2>/dev/null | head -n 1 || true)
           JOB_DIR=""
           if [ -n "$JOB_LOG" ]; then

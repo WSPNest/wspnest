@@ -364,15 +364,19 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .ci_harbor_jobs/nop
-          harbor run -p .ci_harbor_tasks -a nop -e docker -o .ci_harbor_jobs/nop -n 2 2>&1 | tee -a harbor_run.log
+          CONFIG_ARGS=()
+          if [ -f official-config.yaml ]; then CONFIG_ARGS=(-c official-config.yaml); fi
+          harbor run "${CONFIG_ARGS[@]}" -p .ci_harbor_tasks -a nop -e docker -o .ci_harbor_jobs/nop -k 1 -n 2 2>&1 | tee -a harbor_run.log
 
       - name: Execute oracle Harbor check ($0 CPU, zero API secrets)
         if: needs.parse-command.outputs.mode == 'oracle'
         run: |
           set -euo pipefail
           mkdir -p .ci_harbor_jobs/oracle
+          CONFIG_ARGS=()
+          if [ -f official-config.yaml ]; then CONFIG_ARGS=(-c official-config.yaml); fi
           if find .ci_harbor_tasks -maxdepth 2 -type d -name solution | grep -q .; then
-            harbor run -p .ci_harbor_tasks -a oracle -e docker -o .ci_harbor_jobs/oracle -n 2 2>&1 | tee -a harbor_run.log
+            harbor run "${CONFIG_ARGS[@]}" -p .ci_harbor_tasks -a oracle -e docker -o .ci_harbor_jobs/oracle -k 1 -n 2 2>&1 | tee -a harbor_run.log
           else
             echo "Open-ended task without solution/; skipping oracle. Use /nop and /baselines instead." | tee -a harbor_run.log
           fi
@@ -609,11 +613,13 @@ jobs:
           PY
           fi
 
+          CONFIG_ARGS=()
+          if [ -f official-config.yaml ]; then CONFIG_ARGS=(-c official-config.yaml); fi
           if [ "$MODE" = "nop" ]; then
-            harbor run -p .ci_harbor_tasks -a nop -e "$HARBOR_ENV" -o .ci_harbor_jobs/nop -n 2 2>&1 | tee -a harbor_run.log
+            harbor run "${CONFIG_ARGS[@]}" -p .ci_harbor_tasks -a nop -e "$HARBOR_ENV" -o .ci_harbor_jobs/nop -k 1 -n 2 2>&1 | tee -a harbor_run.log
           elif [ "$MODE" = "oracle" ]; then
             if find .ci_harbor_tasks -maxdepth 2 -type d -name solution | grep -q .; then
-              harbor run -p .ci_harbor_tasks -a oracle -e "$HARBOR_ENV" -o .ci_harbor_jobs/oracle -n 2 2>&1 | tee -a harbor_run.log
+              harbor run "${CONFIG_ARGS[@]}" -p .ci_harbor_tasks -a oracle -e "$HARBOR_ENV" -o .ci_harbor_jobs/oracle -k 1 -n 2 2>&1 | tee -a harbor_run.log
             else
               echo "Open-ended task without solution/; skipping oracle. Use /nop and /baselines instead." | tee -a harbor_run.log
             fi
@@ -628,7 +634,7 @@ jobs:
           else
             MODEL_ARGS=()
             if [ -n "$MODEL" ]; then MODEL_ARGS=(-m "$MODEL"); fi
-            harbor run -p .ci_harbor_tasks -a "$AGENT" "${MODEL_ARGS[@]}" -e "$HARBOR_ENV" -o .ci_harbor_jobs -k "$K_ATTEMPTS" -n 1 2>&1 | tee harbor_run.log || true
+            harbor run "${CONFIG_ARGS[@]}" -p .ci_harbor_tasks -a "$AGENT" "${MODEL_ARGS[@]}" -e "$HARBOR_ENV" -o .ci_harbor_jobs -k "$K_ATTEMPTS" -n 1 2>&1 | tee harbor_run.log || true
           fi
 
       - name: Audit trajectories (wspnest audit + native harbor analyze)
