@@ -543,25 +543,14 @@ def render_markdown(
         ])
 
     if head_sha and mode in ("eval", "cheat"):
-        model_label = model or agent or "agent"
         mean_r_txt = f"{mean_r:.3f}" if mean_r is not None else "n/a"
-        mls_txt = f", mls_s={summary['mls_score_s']:.3f}" if summary["mls_score_s"] is not None else ""
-        final_txt = f", final={summary['final_score']:.3f}" if summary["final_score"] is not None else ""
-        handoff = (
-            f"/trials {head_sha} {task_id} "
-            f"mode={mode}; agent={agent or 'harbor'}; model={model_label}; "
-            f"n={summary['n_scored']}/{summary['n_total']}; mean_reward={mean_r_txt} (sd={summary['trial_sd']:.3f})"
-            f"{mls_txt}{final_txt}. "
-            "Replace this sentence with reviewed trace diagnosis and multi-family outcome summary before posting."
-        )
+        final_txt = f"{final_val:.3f}" if final_val is not None else "n/a"
+        audit_tag = "clean" if "Clean" in audit_summary else ("flagged" if "Flagged" in audit_summary else "none")
         lines.extend([
             "",
-            "<details><summary>Phase 2 review handoff</summary>",
-            "",
-            "```text",
-            handoff,
-            "```",
-            "</details>",
+            f"<!-- wspnest-trials-meta sha={head_sha} task={task_id} mode={mode} "
+            f"scored={summary['n_scored']}/{summary['n_total']} mean={mean_r_txt} "
+            f"final={final_txt} audit={audit_tag} -->",
         ])
 
     if short_sha:

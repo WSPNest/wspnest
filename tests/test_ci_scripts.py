@@ -141,6 +141,7 @@ def test_render_trial_summary_v06_task_mean_retention_and_audit(tmp_path: Path):
     )
     assert "| Agent | Model | Trials | Mean Reward | Final Score | Retention | Audit |" in md
     assert "| Gates |" not in md and "Gates" not in md
+    assert "Phase 2 review handoff" not in md
     assert "<details><summary>Scoring & anchor details</summary>" in md
     assert "Normalized score (`s`):** `0.900`" in md
     assert "Retention multiplier (`m`):** `1.000`" in md
@@ -196,6 +197,8 @@ def test_all_ci_workflows_parse_and_satisfy_security_invariants():
     assert "sonnet" in defaults_cfg["model_aliases"]
     assert "cheat-trial-prompt.md" in trials_text
     assert "job.log" in trials_text
+    assert "/analyze" in trials_text
+    assert trials_yaml["jobs"]["run-analyze"]["environment"] == "maintainer-trials"
 
     # Verify WSP Harbor trajectory-analysis TOML rubric matches Harbor's native Pydantic Rubric schema
     import tomllib
