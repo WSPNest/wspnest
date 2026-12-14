@@ -239,7 +239,7 @@ def test_workflow_yaml_parses():
     tpl = ROOT / ".github" / "pull_request_template.md"
     assert tpl.is_file()
     tpl_text = tpl.read_text(encoding="utf-8")
-    assert "## Summary" in tpl_text and "## Source of Inspiration" in tpl_text and "## Scores" in tpl_text
+    assert "## Summary" in tpl_text and "## Source of inspiration" in tpl_text and "## Scores" in tpl_text
     assert "## Verification" not in tpl_text and "## Checklist" not in tpl_text
 
 
