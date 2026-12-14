@@ -409,12 +409,13 @@ def render_markdown(
         n_vals = [r["reward"] for r in nop_rows if r["reward"] is not None]
         o_mean = (sum(o_vals) / len(o_vals)) if o_vals else None
         n_mean = (sum(n_vals) / len(n_vals)) if n_vals else None
-        o_str = f"`{o_mean:.3f}`" if o_mean is not None else "n/a"
+        o_str = f"`{o_mean:.3f}`" if o_mean is not None else "n/a (open-ended)"
+        o_ep_str = f"{len(o_vals)} / {len(oracle_rows)}" if oracle_rows else "-"
         n_str = f"`{n_mean:.3f}`" if n_mean is not None else "n/a"
         lines.extend([
             "| Run | Mean Reward | Episodes |",
             "|---|---:|---:|",
-            f"| Oracle | {o_str} | {len(o_vals)} / {len(oracle_rows)} |",
+            f"| Oracle | {o_str} | {o_ep_str} |",
             f"| No-Op | {n_str} | {len(n_vals)} / {len(nop_rows)} |",
             "",
             "<details><summary>Per-episode breakdown</summary>",

@@ -192,3 +192,24 @@ def test_pr_description_check():
         is_task_pr=False,
     )
     assert good_non_task.passed
+
+
+def test_unbounded_open_ended_task_passes_reward_contract(tmp_path: Path):
+    import json
+
+    tdir = tmp_path / "tasks" / "open-ended-rl"
+    tdir.mkdir(parents=True)
+    (tdir / "task.yaml").write_text(
+        yaml.safe_dump({
+            "id": "open-ended-rl",
+            "metric": {"name": "episode_return", "chance": -12.5, "bounded": False, "bound": None},
+            "baselines": [
+                {"name": "no-op", "score": -12.5, "uses_gradients": False},
+                {"name": "strong-ppo", "score": 210.0, "uses_gradients": True},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    (tdir / "quality.json").write_text(json.dumps({"null": -12.5}), encoding="utf-8")
+    res = sc.check_reward_contract_and_baselines(tmp_path, task_ids=["open-ended-rl"])
+    assert res.passed, res.details

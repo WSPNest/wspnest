@@ -271,7 +271,7 @@ jobs:
           if [ -n "$JOB_LOG" ]; then
             JOB_DIR=$(dirname "$JOB_LOG")
           fi
-          PYTHONPATH=. python3 -m wspnest audit "${JOB_DIR:-.demo_eval_jobs}" --json-out audit_report.json || true
+          PYTHONPATH=. python3 -m wspnest audit "${JOB_DIR:-.demo_eval_jobs}" --task-card tasks/ci-demo-wsp/task.yaml --json-out audit_report.json || true
           if [ -n "$JOB_DIR" ] && harbor analyze --help >/dev/null 2>&1; then
             harbor analyze "$JOB_DIR" -m "$MODEL_RESOLVED" -r .github/rubrics/wsp-trajectory-analysis.toml > harbor_analyze.md 2>&1 || true
           fi
