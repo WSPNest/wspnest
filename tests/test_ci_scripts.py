@@ -179,8 +179,18 @@ def test_all_ci_workflows_parse_and_satisfy_security_invariants():
     # Enforces non-author maintainer check from default_branch:.github/reviewers.yml
     assert ".github/reviewers.yml" in trials_text
     assert "commenter === prAuthor" in trials_text
-    # Enforces static preflight gate & /baselines mode & protected maintainer-trials environment
+    # Enforces static preflight gate, /baselines, Modal env readiness, harbor analyze, and protected environment
     assert "run_static_checks.py" in trials_text
     assert "/baselines" in trials_text
+    assert "MODAL_TOKEN_ID" in trials_text and "harbor analyze" in trials_text
     assert trials_yaml["jobs"]["run-agent-trials"]["environment"] == "maintainer-trials"
     assert "ANTHROPIC_API_KEY" not in yaml.safe_dump(trials_yaml["jobs"]["run-free-trials"])
+    assert "MODAL_TOKEN_ID" not in yaml.safe_dump(trials_yaml["jobs"]["run-free-trials"])
+
+    # Verify WSP Harbor trajectory-analysis TOML rubric parses cleanly
+    import tomllib
+    rubric = tomllib.loads((ROOT / ".github" / "rubrics" / "wsp-trajectory-analysis.toml").read_text(encoding="utf-8"))
+    assert set(rubric["taxonomy"]["verdicts"]) == {
+        "GOOD_SUCCESS", "BAD_SUCCESS", "GOOD_FAILURE", "BAD_FAILURE", "HARNESS_ERROR"
+    }
+    assert len(rubric["criteria"]) == 4

@@ -17,6 +17,14 @@ on:
       task_id:
         description: "WSPNest task ID under tasks/"
         required: true
+      env_backend:
+        description: "Harbor execution backend (docker on free CPU, or modal for cloud GPUs)"
+        required: false
+        type: choice
+        default: "docker"
+        options:
+          - docker
+          - modal
       variant:
         description: "Optional generator variant (e.g. raw, interp, agent, direct)"
         required: false
@@ -52,6 +60,8 @@ jobs:
     outputs:
       mode: ${{ steps.parse.outputs.mode }}
       task_id: ${{ steps.parse.outputs.task_id }}
+      env_backend: ${{ steps.parse.outputs.env_backend }}
+      needs_paid: ${{ steps.parse.outputs.needs_paid }}
       variant: ${{ steps.parse.outputs.variant }}
       limit: ${{ steps.parse.outputs.limit }}
       agent: ${{ steps.parse.outputs.agent }}
@@ -68,13 +78,14 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
-      - name: Authorize reviewer and validate inputs
+      - name: Authorize actor and validate inputs
         id: parse
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
             const ALLOWED_MODES = new Set(['oracle-nop', 'baselines', 'cheat', 'eval']);
+            const ALLOWED_ENVS = new Set(['docker', 'modal']);
             const TASK_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
             const VARIANT_RE = /^[a-zA-Z0-9_-]{0,32}$/;
             const LIMIT_RE = /^[1-9][0-9]{0,2}$/;
@@ -90,7 +101,7 @@ jobs:
               return value;
             }
 
-            // Read trusted reviewer pool from default_branch:.github/reviewers.yml
+            // Trusted reviewer pool from default_branch:.github/reviewers.yml
             const reviewers = new Set();
             if (fs.existsSync('.github/reviewers.yml')) {
               const raw = fs.readFileSync('.github/reviewers.yml', 'utf8');
@@ -102,12 +113,14 @@ jobs:
             }
 
             const baseRepo = `${context.repo.owner}/${context.repo.repo}`;
-            let mode, taskId, variant, limit, agent, model, prNumber, headRepo, headSha, isFork;
+            const defaultEnv = String(process.env.DEFAULT_HARBOR_ENV || 'docker').trim();
+            let mode, taskId, envBackend, variant, limit, agent, model, prNumber, headRepo, headSha, isFork;
 
             if (context.eventName === 'workflow_dispatch') {
               const inputs = context.payload.inputs || {};
               mode = String(inputs.mode || '').trim();
               taskId = String(inputs.task_id || '').trim();
+              envBackend = String(inputs.env_backend || defaultEnv).trim();
               variant = String(inputs.variant || '').trim();
               limit = String(inputs.limit || '2').trim();
               agent = String(inputs.agent || 'openhands').trim();
@@ -135,19 +148,34 @@ jobs:
                 pull_number: prNum,
               });
               const prAuthor = String((pr.user && pr.user.login) || '').toLowerCase();
+              headRepo = (pr.head && pr.head.repo && pr.head.repo.full_name) || baseRepo;
+              headSha = pr.head.sha;
+              isFork = headRepo.toLowerCase() !== baseRepo.toLowerCase();
+              envBackend = String(opts.env || defaultEnv).trim();
 
-              // Enforce maintainer/reviewer authorization from trusted default branch.
               const isMaintainer = reviewers.size > 0
                 ? reviewers.has(commenter)
                 : ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(assoc);
-              if (!isMaintainer) {
-                core.setFailed(`User @${commenter} is not authorized in .github/reviewers.yml to run /${mode}.`);
-                return;
-              }
-              // PR authors cannot trigger official agentic trials (/cheat, /eval) on their own PR.
-              if ((mode === 'cheat' || mode === 'eval') && commenter === prAuthor) {
-                core.setFailed(`PR author @${commenter} cannot trigger /${mode} on their own PR; ask a non-author maintainer.`);
-                return;
+              const isCollaborator = ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(assoc);
+              const isFreeCpu = (mode === 'oracle-nop' || mode === 'baselines') && envBackend === 'docker';
+
+              if (isFreeCpu) {
+                // Free CPU oracle-nop/baselines: allowed for reviewers/maintainers AND same-repo PR authors/collaborators.
+                const authorAllowed = commenter === prAuthor && (!isFork || isCollaborator);
+                if (!isMaintainer && !authorAllowed) {
+                  core.setFailed(`User @${commenter} is not authorized to run /${mode} on this PR.`);
+                  return;
+                }
+              } else {
+                // Paid modes (/cheat, /eval, or Modal GPU runs): strictly non-author maintainers only.
+                if (!isMaintainer) {
+                  core.setFailed(`User @${commenter} is not listed in .github/reviewers.yml for /${mode} (env=${envBackend}).`);
+                  return;
+                }
+                if (commenter === prAuthor) {
+                  core.setFailed(`PR author @${commenter} cannot trigger paid /${mode} (env=${envBackend}) on their own PR; ask a non-author maintainer.`);
+                  return;
+                }
               }
 
               taskId = String(opts.task || '').trim();
@@ -156,13 +184,14 @@ jobs:
               agent = String(opts.agent || 'openhands').trim();
               model = String(opts.model || '').trim();
               prNumber = String(prNum);
-              headRepo = (pr.head && pr.head.repo && pr.head.repo.full_name) || baseRepo;
-              headSha = pr.head.sha;
-              isFork = headRepo.toLowerCase() !== baseRepo.toLowerCase();
             }
 
             if (!ALLOWED_MODES.has(mode)) {
               core.setFailed(`Unsupported trial mode: ${JSON.stringify(mode)}`);
+              return;
+            }
+            if (!ALLOWED_ENVS.has(envBackend)) {
+              core.setFailed(`Unsupported Harbor env backend: ${JSON.stringify(envBackend)}`);
               return;
             }
             assertMatches('task_id', taskId, TASK_RE, context.eventName !== 'workflow_dispatch');
@@ -171,8 +200,11 @@ jobs:
             assertMatches('agent', agent, AGENT_RE, false);
             assertMatches('model', model, MODEL_RE, true);
 
+            const needsPaid = (mode === 'cheat' || mode === 'eval' || envBackend === 'modal');
             core.setOutput('mode', mode);
             core.setOutput('task_id', taskId);
+            core.setOutput('env_backend', envBackend);
+            core.setOutput('needs_paid', String(needsPaid));
             core.setOutput('variant', variant);
             core.setOutput('limit', limit);
             core.setOutput('agent', agent);
@@ -181,13 +213,15 @@ jobs:
             core.setOutput('head_repo', headRepo);
             core.setOutput('head_sha', headSha);
             core.setOutput('is_fork', String(isFork));
+        env:
+          DEFAULT_HARBOR_ENV: ${{ vars.HARBOR_ENV || 'docker' }}
 
-  # Job 1: Secret-free verification modes (/oracle-nop and /baselines). Safe on both internal & fork PRs.
+  # Job 1: $0 free CPU verification (/oracle-nop and /baselines on docker). Zero secrets, author-accessible.
   run-free-trials:
-    name: Run Free Trials (Oracle/NOP & Baselines)
+    name: Run Free CPU Trials (Oracle/NOP & Baselines)
     needs: parse-command
-    if: needs.parse-command.outputs.mode == 'oracle-nop' || needs.parse-command.outputs.mode == 'baselines'
-    runs-on: ${{ vars.HARBOR_RUNNER || 'ubuntu-latest' }}
+    if: needs.parse-command.outputs.needs_paid == 'false'
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout immutable target commit
         uses: actions/checkout@v4
@@ -207,7 +241,7 @@ jobs:
           pip install -r requirements.txt
           command -v harbor >/dev/null 2>&1 || pip install harbor
 
-      - name: Resolve task ID & enforce static preflight gate
+      - name: Resolve task ID & run static preflight gate
         id: gen
         env:
           INPUT_TASK_ID: ${{ needs.parse-command.outputs.task_id }}
@@ -227,7 +261,6 @@ jobs:
           fi
           echo "task_id=$TASK_ID" >> "$GITHUB_OUTPUT"
 
-          # Gate trials on static checks passing first so broken PRs fail fast.
           if [ -f ci_checks/run_static_checks.py ]; then
             PYTHONPATH=. python3 ci_checks/run_static_checks.py --tasks "$TASK_ID"
           else
@@ -241,17 +274,15 @@ jobs:
             PYTHONPATH=. python3 -m wspnest generate "$TASK_ID" --out .ci_harbor_tasks "${OPTS[@]}"
           fi
 
-      - name: Execute oracle-nop Harbor trials (zero API secrets)
+      - name: Execute oracle-nop Harbor trials ($0 CPU, zero API secrets)
         if: needs.parse-command.outputs.mode == 'oracle-nop'
-        env:
-          HARBOR_ENV: ${{ vars.HARBOR_ENV || 'docker' }}
         run: |
           set -euo pipefail
           mkdir -p .ci_harbor_jobs
-          harbor run -p .ci_harbor_tasks -a oracle -e "$HARBOR_ENV" -o .ci_harbor_jobs -n 2
-          harbor run -p .ci_harbor_tasks -a nop -e "$HARBOR_ENV" -o .ci_harbor_jobs -n 2
+          harbor run -p .ci_harbor_tasks -a oracle -e docker -o .ci_harbor_jobs -n 2
+          harbor run -p .ci_harbor_tasks -a nop -e docker -o .ci_harbor_jobs -n 2
 
-      - name: Execute task baselines verification (zero API secrets)
+      - name: Execute task baselines verification ($0 CPU, zero API secrets)
         if: needs.parse-command.outputs.mode == 'baselines'
         env:
           TASK_ID: ${{ steps.gen.outputs.task_id }}
@@ -269,6 +300,7 @@ jobs:
         env:
           TASK_ID: ${{ steps.gen.outputs.task_id }}
           MODE: ${{ needs.parse-command.outputs.mode }}
+          HEAD_SHA: ${{ needs.parse-command.outputs.head_sha }}
         run: |
           set -euo pipefail
           if [ "$MODE" = "oracle-nop" ]; then
@@ -278,6 +310,7 @@ jobs:
               --jobs-dir .ci_harbor_jobs \
               --task "$TASK_ID" \
               --mode "$MODE" \
+              --head-sha "$HEAD_SHA" \
               "${CARD_ARGS[@]}" \
               --out trial_summary.md
           else
@@ -334,18 +367,18 @@ jobs:
               });
             }
 
-  # Job 2: Secret-bearing agentic trials (/cheat and /eval). Protected environment + trusted branches only.
+  # Job 2: Paid / secret-bearing runs (/cheat, /eval, or Modal GPU runs). Protected environment + trusted branches only.
   run-agent-trials:
-    name: Run Agentic Trials (Maintainer Environment)
+    name: Run Maintainer Trials (Agent / Modal GPU)
     needs: parse-command
-    if: needs.parse-command.outputs.mode == 'cheat' || needs.parse-command.outputs.mode == 'eval'
+    if: needs.parse-command.outputs.needs_paid == 'true'
     environment: maintainer-trials
     runs-on: ${{ vars.HARBOR_RUNNER || 'ubuntu-latest' }}
     steps:
-      - name: Reject secret-bearing agent trials on untrusted fork PRs
+      - name: Reject secret-bearing runs on untrusted fork PRs
         if: needs.parse-command.outputs.is_fork == 'true'
         run: |
-          echo "::error::Secret-bearing Harbor modes (cheat/eval) cannot execute untrusted fork PR code with provider API keys. Run /oracle-nop or /baselines on fork PRs, or mirror the branch after review."
+          echo "::error::Secret-bearing modes (/cheat, /eval, or env=modal) cannot execute untrusted fork PR code with provider API keys or Modal tokens. Run free /oracle-nop or /baselines on fork PRs, or mirror the branch after review."
           exit 1
 
       - name: Checkout immutable target commit
@@ -372,6 +405,7 @@ jobs:
           INPUT_TASK_ID: ${{ needs.parse-command.outputs.task_id }}
           INPUT_LIMIT: ${{ needs.parse-command.outputs.limit }}
           INPUT_VARIANT: ${{ needs.parse-command.outputs.variant }}
+          MODE: ${{ needs.parse-command.outputs.mode }}
         run: |
           set -euo pipefail
           TASK_ID="$INPUT_TASK_ID"
@@ -385,61 +419,79 @@ jobs:
           fi
           echo "task_id=$TASK_ID" >> "$GITHUB_OUTPUT"
 
-          # Gate agentic trials on static checks passing first so broken PRs cannot burn API budget.
           if [ -f ci_checks/run_static_checks.py ]; then
             PYTHONPATH=. python3 ci_checks/run_static_checks.py --tasks "$TASK_ID"
           else
             PYTHONPATH=. python3 -m wspnest validate
           fi
 
-          OPTS=()
-          if [ -n "$INPUT_LIMIT" ]; then OPTS+=(--opt "limit=$INPUT_LIMIT"); fi
-          if [ -n "$INPUT_VARIANT" ]; then OPTS+=(--opt "variant=$INPUT_VARIANT"); fi
-          PYTHONPATH=. python3 -m wspnest generate "$TASK_ID" --out .ci_harbor_tasks "${OPTS[@]}"
+          if [ "$MODE" != "baselines" ]; then
+            OPTS=()
+            if [ -n "$INPUT_LIMIT" ]; then OPTS+=(--opt "limit=$INPUT_LIMIT"); fi
+            if [ -n "$INPUT_VARIANT" ]; then OPTS+=(--opt "variant=$INPUT_VARIANT"); fi
+            PYTHONPATH=. python3 -m wspnest generate "$TASK_ID" --out .ci_harbor_tasks "${OPTS[@]}"
+          fi
 
-      - name: Execute Harbor agent trials (trusted same-repo branch)
+      - name: Execute Harbor trials (docker or Modal cloud GPU)
         env:
-          HARBOR_ENV: ${{ vars.HARBOR_ENV || 'docker' }}
+          HARBOR_ENV: ${{ needs.parse-command.outputs.env_backend }}
+          MODE: ${{ needs.parse-command.outputs.mode }}
           AGENT: ${{ needs.parse-command.outputs.agent }}
           MODEL: ${{ needs.parse-command.outputs.model }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
         run: |
           set -euo pipefail
           mkdir -p .ci_harbor_jobs
-          MODEL_ARGS=()
-          if [ -n "$MODEL" ]; then
-            MODEL_ARGS=(-m "$MODEL")
+          if [ "$MODE" = "oracle-nop" ]; then
+            harbor run -p .ci_harbor_tasks -a oracle -e "$HARBOR_ENV" -o .ci_harbor_jobs -n 2
+            harbor run -p .ci_harbor_tasks -a nop -e "$HARBOR_ENV" -o .ci_harbor_jobs -n 2
+          else
+            MODEL_ARGS=()
+            if [ -n "$MODEL" ]; then MODEL_ARGS=(-m "$MODEL"); fi
+            harbor run -p .ci_harbor_tasks -a "$AGENT" "${MODEL_ARGS[@]}" -e "$HARBOR_ENV" -o .ci_harbor_jobs -n 1
           fi
-          harbor run -p .ci_harbor_tasks -a "$AGENT" "${MODEL_ARGS[@]}" -e "$HARBOR_ENV" -o .ci_harbor_jobs -n 1
 
-      - name: Audit trajectories (when wspnest audit is available)
+      - name: Audit trajectories (wspnest audit + native harbor analyze)
         continue-on-error: true
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          JUDGE_MODEL: ${{ vars.WSPNEST_JUDGE_MODEL || 'claude-sonnet-5-5' }}
         run: |
           if python3 -c "import wspnest.anticheat" 2>/dev/null; then
             PYTHONPATH=. python3 -m wspnest audit .ci_harbor_jobs --json-out audit_report.json || true
           fi
+          if harbor analyze --help >/dev/null 2>&1 && [ -f .github/rubrics/wsp-trajectory-analysis.toml ]; then
+            harbor analyze .ci_harbor_jobs -r .github/rubrics/wsp-trajectory-analysis.toml > harbor_analyze.md 2>&1 || true
+          fi
 
-      - name: Render Contract v0.6 trial summary (MLS-Bench Eq. 1 & retention)
+      - name: Render Contract v0.6 scoreboard & /trials handoff
         env:
           TASK_ID: ${{ steps.gen.outputs.task_id }}
           MODE: ${{ needs.parse-command.outputs.mode }}
           AGENT: ${{ needs.parse-command.outputs.agent }}
           MODEL: ${{ needs.parse-command.outputs.model }}
+          HEAD_SHA: ${{ needs.parse-command.outputs.head_sha }}
         run: |
           set -euo pipefail
           AUDIT_ARGS=()
           if [ -f audit_report.json ]; then AUDIT_ARGS=(--audit-json audit_report.json); fi
           CARD_ARGS=()
           if [ -f "tasks/$TASK_ID/task.yaml" ]; then CARD_ARGS=(--task-card "tasks/$TASK_ID/task.yaml"); fi
+          ANALYZE_ARGS=()
+          if [ -s harbor_analyze.md ]; then ANALYZE_ARGS=(--analysis-md harbor_analyze.md); fi
           python3 .github/scripts/render_trial_summary.py \
             --jobs-dir .ci_harbor_jobs \
             --task "$TASK_ID" \
             --mode "$MODE" \
             --agent "$AGENT" \
             --model "$MODEL" \
+            --head-sha "$HEAD_SHA" \
             "${CARD_ARGS[@]}" \
             "${AUDIT_ARGS[@]}" \
+            "${ANALYZE_ARGS[@]}" \
             --out trial_summary.md
 
       - name: Upload trial artifacts
@@ -449,6 +501,7 @@ jobs:
           path: |
             trial_summary.md
             audit_report.json
+            harbor_analyze.md
             .ci_harbor_jobs/
           if-no-files-found: ignore
 
