@@ -578,12 +578,13 @@ jobs:
             harbor analyze "$JOB_DIR" -m "$ANALYZE_MODEL" -r .github/rubrics/wsp-trajectory-analysis.toml > harbor_analyze.md 2>&1 || true
           fi
 
-      - name: Render scoreboard and /trials handoff
+      - name: Render scoreboard and dedicated trajectory analysis
         env:
           TASK_ID: ${{ steps.gen.outputs.task_id }}
           MODE: ${{ needs.parse-command.outputs.mode }}
           AGENT: ${{ needs.parse-command.outputs.agent }}
           MODEL: ${{ needs.parse-command.outputs.model }}
+          JUDGE_MODEL: ${{ vars.WSPNEST_JUDGE_MODEL || 'claude-sonnet-5-5' }}
           HEAD_SHA: ${{ needs.parse-command.outputs.head_sha }}
         run: |
           set -euo pipefail
@@ -591,8 +592,6 @@ jobs:
           if [ -f audit_report.json ]; then AUDIT_ARGS=(--audit-json audit_report.json); fi
           CARD_ARGS=()
           if [ -f "tasks/$TASK_ID/task.yaml" ]; then CARD_ARGS=(--task-card "tasks/$TASK_ID/task.yaml"); fi
-          ANALYZE_ARGS=()
-          if [ -s harbor_analyze.md ]; then ANALYZE_ARGS=(--analysis-md harbor_analyze.md); fi
           LOG_ARGS=()
           if [ -s harbor_run.log ]; then LOG_ARGS=(--run-log harbor_run.log); fi
           python3 .github/scripts/render_trial_summary.py \
@@ -604,9 +603,24 @@ jobs:
             --head-sha "$HEAD_SHA" \
             "${CARD_ARGS[@]}" \
             "${AUDIT_ARGS[@]}" \
-            "${ANALYZE_ARGS[@]}" \
             "${LOG_ARGS[@]}" \
             --out trial_summary.md
+
+          if [ -s harbor_analyze.md ]; then
+            ANALYZE_MODEL="$JUDGE_MODEL"
+            if [[ "$ANALYZE_MODEL" == claude-* ]]; then
+              ANALYZE_MODEL="anthropic/$ANALYZE_MODEL"
+            fi
+            SEARCH_ARGS=()
+            if [ -d jobs ]; then SEARCH_ARGS=(--search-dir jobs); fi
+            python3 .github/scripts/render_trajectory_analysis.py \
+              --task "$TASK_ID" \
+              --analysis-md harbor_analyze.md \
+              "${SEARCH_ARGS[@]}" \
+              --model "$ANALYZE_MODEL" \
+              --head-sha "$HEAD_SHA" \
+              --out trajectory_analysis.md
+          fi
 
       - name: Upload trial artifacts
         uses: actions/upload-artifact@v4
@@ -614,43 +628,65 @@ jobs:
           name: harbor-trials-${{ steps.gen.outputs.task_id }}-${{ needs.parse-command.outputs.mode }}
           path: |
             trial_summary.md
+            trajectory_analysis.md
             audit_report.json
             harbor_analyze.md
             .ci_harbor_jobs/
           if-no-files-found: ignore
 
-      - name: Post sticky scoreboard on PR
+      - name: Post scoreboard and dedicated trajectory analysis comments on PR
         if: needs.parse-command.outputs.pr_number != ''
         env:
           PR_NUMBER: ${{ needs.parse-command.outputs.pr_number }}
+          HEAD_SHA: ${{ needs.parse-command.outputs.head_sha }}
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
-            const marker = '<!-- wspnest-harbor-trials -->';
-            const body = fs.readFileSync('trial_summary.md', 'utf8');
             const issue_number = Number(process.env.PR_NUMBER);
-            const { data: comments } = await github.rest.issues.listComments({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number,
-              per_page: 100,
-            });
-            const existing = comments.find(c => c.body && c.body.includes(marker));
-            if (existing) {
-              await github.rest.issues.updateComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                comment_id: existing.id,
-                body,
-              });
-            } else {
-              await github.rest.issues.createComment({
+            const shortSha = (process.env.HEAD_SHA || '').slice(0, 7);
+            const shaTag = shortSha ? `<!-- wspnest-sha:${shortSha} -->` : '';
+
+            async function upsertSticky(marker, body) {
+              const { data: comments } = await github.rest.issues.listComments({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number,
-                body,
+                per_page: 100,
               });
+              for (const c of comments) {
+                if (!c.body || !c.body.includes(marker)) continue;
+                if (shaTag && c.body.includes(shaTag)) continue;
+                try {
+                  await github.graphql(
+                    `mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { minimizedComment { isMinimized } } }`,
+                    { id: c.node_id }
+                  );
+                } catch (_) {}
+              }
+              const existing = shaTag
+                ? comments.find(c => c.body && c.body.includes(marker) && c.body.includes(shaTag))
+                : comments.find(c => c.body && c.body.includes(marker));
+              if (existing) {
+                await github.rest.issues.updateComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  comment_id: existing.id,
+                  body,
+                });
+              } else {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number,
+                  body,
+                });
+              }
+            }
+
+            await upsertSticky('<!-- wspnest-harbor-trials -->', fs.readFileSync('trial_summary.md', 'utf8'));
+            if (fs.existsSync('trajectory_analysis.md')) {
+              await upsertSticky('<!-- wspnest-trajectory-analysis -->', fs.readFileSync('trajectory_analysis.md', 'utf8'));
             }
 
   # Job 3: Standalone post-trial trajectory analysis (`/analyze` or `/analyze opus`), zero container re-runs.
@@ -727,10 +763,9 @@ jobs:
             fs.writeFileSync('trial_artifact.zip', Buffer.from(dl.data));
             execSync('mkdir -p .ci_analyze && unzip -qo trial_artifact.zip -d .ci_analyze');
 
-      - name: Run harbor analyze and re-render sticky PR summary
+      - name: Run harbor analyze and render dedicated trajectory analysis comment
         env:
           TASK_ID: ${{ steps.fetch.outputs.task_id }}
-          SOURCE_MODE: ${{ steps.fetch.outputs.source_mode }}
           MODEL: ${{ needs.parse-command.outputs.model }}
           HEAD_SHA: ${{ needs.parse-command.outputs.head_sha }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -749,39 +784,49 @@ jobs:
           fi
           harbor analyze "$JOB_DIR" -m "$MODEL_RESOLVED" -r .github/rubrics/wsp-trajectory-analysis.toml > harbor_analyze.md 2>&1 || true
 
-          AUDIT_ARGS=()
-          if [ -f .ci_analyze/audit_report.json ]; then AUDIT_ARGS=(--audit-json .ci_analyze/audit_report.json); fi
-          CARD_ARGS=()
-          if [ -f "tasks/$TASK_ID/task.yaml" ]; then CARD_ARGS=(--task-card "tasks/$TASK_ID/task.yaml"); fi
-          python3 .github/scripts/render_trial_summary.py \
-            --jobs-dir "$JOB_DIR" \
+          SEARCH_ARGS=()
+          if [ -d jobs ]; then SEARCH_ARGS=(--search-dir jobs); fi
+          python3 .github/scripts/render_trajectory_analysis.py \
             --task "$TASK_ID" \
-            --mode "$SOURCE_MODE" \
+            --analysis-md harbor_analyze.md \
+            "${SEARCH_ARGS[@]}" \
             --model "$MODEL_RESOLVED" \
             --head-sha "$HEAD_SHA" \
-            "${CARD_ARGS[@]}" \
-            "${AUDIT_ARGS[@]}" \
-            --analysis-md harbor_analyze.md \
-            --out trial_summary.md
+            --out trajectory_analysis.md
 
-      - name: Update sticky scoreboard on PR
+      - name: Post or update dedicated trajectory analysis comment on PR
         if: needs.parse-command.outputs.pr_number != ''
         env:
           PR_NUMBER: ${{ needs.parse-command.outputs.pr_number }}
+          HEAD_SHA: ${{ needs.parse-command.outputs.head_sha }}
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
-            const marker = '<!-- wspnest-harbor-trials -->';
-            const body = fs.readFileSync('trial_summary.md', 'utf8');
+            const marker = '<!-- wspnest-trajectory-analysis -->';
+            const body = fs.readFileSync('trajectory_analysis.md', 'utf8');
             const issue_number = Number(process.env.PR_NUMBER);
+            const shortSha = (process.env.HEAD_SHA || '').slice(0, 7);
+            const shaTag = shortSha ? `<!-- wspnest-sha:${shortSha} -->` : '';
             const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number,
               per_page: 100,
             });
-            const existing = comments.find(c => c.body && c.body.includes(marker));
+            for (const c of comments) {
+              if (!c.body || !c.body.includes(marker)) continue;
+              if (shaTag && c.body.includes(shaTag)) continue;
+              try {
+                await github.graphql(
+                  `mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { minimizedComment { isMinimized } } }`,
+                  { id: c.node_id }
+                );
+              } catch (_) {}
+            }
+            const existing = shaTag
+              ? comments.find(c => c.body && c.body.includes(marker) && c.body.includes(shaTag))
+              : comments.find(c => c.body && c.body.includes(marker));
             if (existing) {
               await github.rest.issues.updateComment({
                 owner: context.repo.owner,

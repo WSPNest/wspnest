@@ -381,7 +381,10 @@ def render_markdown(
     else:
         heading = f"### Agent Trial Results (`{task_id}`)"
 
-    lines = [marker, heading, ""]
+    lines = [marker]
+    if short_sha:
+        lines.append(f"<!-- wspnest-sha:{short_sha} -->")
+    lines.extend([heading, ""])
     if not rows:
         lines.append("No trial results were produced.")
         if run_log_excerpt.strip():

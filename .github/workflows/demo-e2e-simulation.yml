@@ -59,11 +59,15 @@ jobs:
             --out demo_oracle_scoreboard.md
 
       - name: Post oracle/no-op and baselines report
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
             const marker = '<!-- wspnest-demo-free-trials -->';
+            const shortSha = (process.env.HEAD_SHA || '').slice(0, 7);
+            const shaTag = shortSha ? `<!-- wspnest-sha:${shortSha} -->` : '';
             const sb = fs.readFileSync('demo_oracle_scoreboard.md', 'utf8')
               .replace('<!-- wspnest-harbor-trials -->\n', '')
               .trim();
@@ -83,14 +87,26 @@ jobs:
               const raw = fs.readFileSync('demo_baselines.json', 'utf8').trim();
               if (raw) baseBlock = `\n\n<details><summary>Baselines</summary>\n\n\`\`\`json\n${raw}\n\`\`\`\n</details>`;
             }
-            const body = `${marker}\n${sb}${baseBlock}\n`;
+            const body = `${marker}\n${shaTag}\n${sb.replace(`${shaTag}\n`, '')}${baseBlock}\n`;
             const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number,
               per_page: 100,
             });
-            const existing = comments.find(c => c.body && c.body.includes(marker));
+            for (const c of comments) {
+              if (!c.body || !c.body.includes(marker)) continue;
+              if (shaTag && c.body.includes(shaTag)) continue;
+              try {
+                await github.graphql(
+                  `mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { minimizedComment { isMinimized } } }`,
+                  { id: c.node_id }
+                );
+              } catch (_) {}
+            }
+            const existing = shaTag
+              ? comments.find(c => c.body && c.body.includes(marker) && c.body.includes(shaTag))
+              : comments.find(c => c.body && c.body.includes(marker));
             if (existing) {
               await github.rest.issues.updateComment({ owner: context.repo.owner, repo: context.repo.repo, comment_id: existing.id, body });
             } else {
@@ -187,15 +203,28 @@ jobs:
             const marker = '<!-- wspnest-demo-phase1-judge -->';
             const report = fs.readFileSync('demo_judge.md', 'utf8').trim();
             const shortSha = (process.env.HEAD_SHA || '').slice(0, 7);
-            const footer = shortSha ? `\n\n<sub>Commit <code>${shortSha}</code>. Updates automatically on each push.</sub>` : '';
-            const body = `${marker}\n### Task Quality Review\n\n${report}${footer}\n`;
+            const shaTag = shortSha ? `<!-- wspnest-sha:${shortSha} -->` : '';
+            const footer = shortSha ? `\n\n<sub>Commit <code>${shortSha}</code>. Updates in place for the same commit.</sub>` : '';
+            const body = `${marker}\n${shaTag}\n### Task Quality Review\n\n${report}${footer}\n`;
             const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number,
               per_page: 100,
             });
-            const existing = comments.find(c => c.body && c.body.includes(marker));
+            for (const c of comments) {
+              if (!c.body || !c.body.includes(marker)) continue;
+              if (shaTag && c.body.includes(shaTag)) continue;
+              try {
+                await github.graphql(
+                  `mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { minimizedComment { isMinimized } } }`,
+                  { id: c.node_id }
+                );
+              } catch (_) {}
+            }
+            const existing = shaTag
+              ? comments.find(c => c.body && c.body.includes(marker) && c.body.includes(shaTag))
+              : comments.find(c => c.body && c.body.includes(marker));
             if (existing) {
               await github.rest.issues.updateComment({ owner: context.repo.owner, repo: context.repo.repo, comment_id: existing.id, body });
             } else {
@@ -246,8 +275,6 @@ jobs:
           if [ -n "$JOB_DIR" ] && harbor analyze --help >/dev/null 2>&1; then
             harbor analyze "$JOB_DIR" -m "$MODEL_RESOLVED" -r .github/rubrics/wsp-trajectory-analysis.toml > harbor_analyze.md 2>&1 || true
           fi
-          ANALYZE_ARGS=()
-          if [ -s harbor_analyze.md ]; then ANALYZE_ARGS=(--analysis-md harbor_analyze.md); fi
           AUDIT_ARGS=()
           if [ -f audit_report.json ]; then AUDIT_ARGS=(--audit-json audit_report.json); fi
           LOG_ARGS=()
@@ -261,29 +288,63 @@ jobs:
             --head-sha "$HEAD_SHA" \
             --task-card tasks/ci-demo-wsp/task.yaml \
             "${AUDIT_ARGS[@]}" \
-            "${ANALYZE_ARGS[@]}" \
             "${LOG_ARGS[@]}" \
             --out demo_eval_scoreboard.md
 
-      - name: Post Maintainer Agent Eval and Audit report
+          if [ -s harbor_analyze.md ]; then
+            SEARCH_ARGS=()
+            if [ -d jobs ]; then SEARCH_ARGS=(--search-dir jobs); fi
+            python3 .github/scripts/render_trajectory_analysis.py \
+              --task ci-demo-wsp \
+              --analysis-md harbor_analyze.md \
+              "${SEARCH_ARGS[@]}" \
+              --model "$MODEL_RESOLVED" \
+              --head-sha "$HEAD_SHA" \
+              --out demo_trajectory_analysis.md
+          fi
+
+      - name: Post Maintainer Agent Eval and dedicated Trajectory Analysis comments
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
-            const marker = '<!-- wspnest-demo-eval-trials -->';
+            const shortSha = (process.env.HEAD_SHA || '').slice(0, 7);
+            const shaTag = shortSha ? `<!-- wspnest-sha:${shortSha} -->` : '';
+
+            async function upsertSticky(marker, body) {
+              const { data: comments } = await github.rest.issues.listComments({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                per_page: 100,
+              });
+              for (const c of comments) {
+                if (!c.body || !c.body.includes(marker)) continue;
+                if (shaTag && c.body.includes(shaTag)) continue;
+                try {
+                  await github.graphql(
+                    `mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { minimizedComment { isMinimized } } }`,
+                    { id: c.node_id }
+                  );
+                } catch (_) {}
+              }
+              const existing = shaTag
+                ? comments.find(c => c.body && c.body.includes(marker) && c.body.includes(shaTag))
+                : comments.find(c => c.body && c.body.includes(marker));
+              if (existing) {
+                await github.rest.issues.updateComment({ owner: context.repo.owner, repo: context.repo.repo, comment_id: existing.id, body });
+              } else {
+                await github.rest.issues.createComment({ owner: context.repo.owner, repo: context.repo.repo, issue_number: context.issue.number, body });
+              }
+            }
+
+            const evalMarker = '<!-- wspnest-demo-eval-trials -->';
             const sb = fs.readFileSync('demo_eval_scoreboard.md', 'utf8')
               .replace('<!-- wspnest-harbor-trials -->\n', '')
               .trim();
-            const body = `${marker}\n${sb}\n`;
-            const { data: comments } = await github.rest.issues.listComments({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              per_page: 100,
-            });
-            const existing = comments.find(c => c.body && c.body.includes(marker));
-            if (existing) {
-              await github.rest.issues.updateComment({ owner: context.repo.owner, repo: context.repo.repo, comment_id: existing.id, body });
-            } else {
-              await github.rest.issues.createComment({ owner: context.repo.owner, repo: context.repo.repo, issue_number: context.issue.number, body });
+            await upsertSticky(evalMarker, `${evalMarker}\n${shaTag}\n${sb.replace(`${shaTag}\n`, '')}\n`);
+            if (fs.existsSync('demo_trajectory_analysis.md')) {
+              await upsertSticky('<!-- wspnest-trajectory-analysis -->', fs.readFileSync('demo_trajectory_analysis.md', 'utf8'));
             }
