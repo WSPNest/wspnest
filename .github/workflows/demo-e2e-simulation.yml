@@ -64,9 +64,26 @@ jobs:
           script: |
             const fs = require('fs');
             const marker = '<!-- wspnest-demo-free-trials -->';
-            const sb = fs.readFileSync('demo_oracle_scoreboard.md', 'utf8');
-            const base = fs.readFileSync('demo_baselines.json', 'utf8').trim();
-            const body = `${marker}\n## Baselines and Harbor Oracle/No-Op\n\n${sb}\n<details><summary>Baselines output</summary>\n\n\`\`\`json\n${base}\n\`\`\`\n</details>\n`;
+            const sb = fs.readFileSync('demo_oracle_scoreboard.md', 'utf8')
+              .replace('<!-- wspnest-harbor-trials -->\n', '')
+              .trim();
+            let baseBlock = '';
+            try {
+              const parsed = JSON.parse(fs.readFileSync('demo_baselines.json', 'utf8'));
+              const entries = Array.isArray(parsed) ? parsed : (parsed.baselines || Object.entries(parsed).map(([k, v]) => ({ name: k, ...(typeof v === 'object' ? v : { score: v }) })));
+              if (entries.length) {
+                const rows = entries.map(b => {
+                  const sc = typeof b.score === 'number' ? `\`${b.score.toFixed(3)}\`` : (typeof b.mean === 'number' ? `\`${b.mean.toFixed(3)}\`` : '-');
+                  const ret = typeof b.retention === 'number' ? `\`${b.retention.toFixed(3)}\`` : '-';
+                  return `| \`${b.name || '-'}\` | ${sc} | ${ret} |`;
+                }).join('\n');
+                baseBlock = `\n\n<details><summary>Baselines</summary>\n\n| Baseline | Score | Retention |\n|---|---:|---:|\n${rows}\n\n</details>`;
+              }
+            } catch (_) {
+              const raw = fs.readFileSync('demo_baselines.json', 'utf8').trim();
+              if (raw) baseBlock = `\n\n<details><summary>Baselines</summary>\n\n\`\`\`json\n${raw}\n\`\`\`\n</details>`;
+            }
+            const body = `${marker}\n${sb}${baseBlock}\n`;
             const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -139,28 +156,32 @@ jobs:
           passed = sum(1 for r in rows if r.get("verdict") == "PASS")
           failed = len(rows) - passed
           lines = [
-              f"Model: `{os.environ['JUDGE_MODEL']}` | Summary: **✅ {passed} PASS, ❌ {failed} FAIL** across **{len(rows)}** pre-trial criteria (trajectory criteria wait for `/trials`).",
+              f"✅ **{passed} passed** · ❌ **{failed} failed** (`{os.environ['JUDGE_MODEL']}`)",
               "",
-              "| Criterion | Verdict | Reason | Quote Verified |",
+              "| Criterion | Verdict | Reason | Verified |",
               "|---|---|---|---|",
           ]
           for r in rows:
               q = str(r.get("quote", ""))
               is_pass = r.get("verdict") == "PASS"
-              verdict_badge = "✅ PASS" if is_pass else "❌ FAIL"
-              verified = "✅ yes" if (len(q.strip()) >= 8 and q in review_md) else ("-" if not is_pass else "❌ NO")
-              lines.append(f"| `{r['id']}` | **{verdict_badge}** | {str(r.get('reason','')).replace('|', '/')} | {verified} |")
+              verdict_badge = "✅" if is_pass else "❌"
+              verified = "✅" if (len(q.strip()) >= 8 and q in review_md) else ("-" if not is_pass else "❌")
+              lines.append(f"| `{r['id']}` | {verdict_badge} | {str(r.get('reason','')).replace('|', '/')} | {verified} |")
           Path("demo_judge.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
           PY
 
       - name: Post Task Quality Evidence Review report
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
             const marker = '<!-- wspnest-demo-phase1-judge -->';
-            const report = fs.readFileSync('demo_judge.md', 'utf8');
-            const body = `${marker}\n## Task Quality Evidence Review (Phase 1)\n\n${report}\n`;
+            const report = fs.readFileSync('demo_judge.md', 'utf8').trim();
+            const shortSha = (process.env.HEAD_SHA || '').slice(0, 7);
+            const footer = shortSha ? `\n\n<sub>Commit <code>${shortSha}</code>. Updates automatically on each push.</sub>` : '';
+            const body = `${marker}\n### Task Quality Review\n\n${report}${footer}\n`;
             const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -243,7 +264,10 @@ jobs:
           script: |
             const fs = require('fs');
             const marker = '<!-- wspnest-demo-eval-trials -->';
-            const body = `${marker}\n## Maintainer Agent Eval and Audit\n\n` + fs.readFileSync('demo_eval_scoreboard.md', 'utf8');
+            const sb = fs.readFileSync('demo_eval_scoreboard.md', 'utf8')
+              .replace('<!-- wspnest-harbor-trials -->\n', '')
+              .trim();
+            const body = `${marker}\n${sb}\n`;
             const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,
               repo: context.repo.repo,

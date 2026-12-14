@@ -65,16 +65,31 @@ jobs:
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         env:
           PYTEST_OUTCOME: ${{ steps.pytest.outcome }}
+          STATIC_OUTCOME: ${{ steps.static.outcome }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
             const marker = '<!-- wspnest-static-checks -->';
+            const allOk = process.env.STATIC_OUTCOME === 'success' && process.env.PYTEST_OUTCOME === 'success';
+            const pytestIcon = process.env.PYTEST_OUTCOME === 'success' ? '✅' : '❌';
+            const shortSha = (process.env.HEAD_SHA || '').slice(0, 7);
             let body = fs.existsSync('static_checks.md')
               ? fs.readFileSync('static_checks.md', 'utf8')
-              : `${marker}\n## WSPNest Static Checks\n`;
-            const pytestStatus = process.env.PYTEST_OUTCOME === 'success' ? '✅ **PASS**' : '❌ **FAIL**';
-            body += `\n- Unit tests (\`pytest -q tests/\`): ${pytestStatus}\n`;
+              : `${marker}\n### Static Checks ${allOk ? '✅' : '❌'}\n\n| Check | Result |\n|---|---|\n`;
+            // Ensure top icon reflects both static checks and pytest, and insert unit tests into the same table.
+            body = body.replace(/^### Static Checks [✅❌]/m, `### Static Checks ${allOk ? '✅' : '❌'}`);
+            const tableRow = `| \`unit tests\` | ${pytestIcon} |`;
+            const detailsIdx = body.indexOf('\n<details>');
+            if (detailsIdx !== -1) {
+              body = body.slice(0, detailsIdx).trimEnd() + '\n' + tableRow + '\n' + body.slice(detailsIdx);
+            } else {
+              body = body.trimEnd() + '\n' + tableRow + '\n';
+            }
+            if (shortSha) {
+              body += `\n<sub>Ran on <code>${shortSha}</code>. Updates automatically on each push.</sub>\n`;
+            }
             const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,
               repo: context.repo.repo,

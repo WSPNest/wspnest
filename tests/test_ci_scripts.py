@@ -137,14 +137,16 @@ def test_render_trial_summary_v06_task_mean_retention_and_audit(tmp_path: Path):
     assert summary["headroom_ok"] is True
 
     md = render_mod.render_markdown(
-        rows, mode="eval", task_id="demo", agent="openhands", model="test-model", anchors=anchors
+        rows, mode="eval", task_id="demo", agent="terminus-2", model="test-model", anchors=anchors
     )
-    assert "MLS-Bench `s(mean)`:** **0.900**" in md
-    assert "Retention `m`:** **1.000**" in md
-    assert "Final (`s × m`):** **0.900**" in md
-    assert "Headroom (`H >= 3σ`)" in md
+    assert "| Agent | Model | Trials | Mean Reward | Final Score | Retention | Audit |" in md
+    assert "| Gates |" not in md and "Gates" not in md
+    assert "<details><summary>Scoring & anchor details</summary>" in md
+    assert "Normalized score (`s`):** `0.900`" in md
+    assert "Retention multiplier (`m`):** `1.000`" in md
+    assert "Final score (`s × m`):** `0.900`" in md
     assert "`x_bound=1.000`" in md and "``" not in md
-    assert "FLAGGED (1)" in md
+    assert "Flagged (1)" in md
 
 
 def test_render_trial_summary_flags_out_of_range_reward(tmp_path: Path):
@@ -214,5 +216,6 @@ def test_oracle_nop_reports_oracle_and_nop_separately(tmp_path: Path):
     (n1 / "reward.txt").write_text("0.000\n", encoding="utf-8")
     rows = render_mod.collect_trials(jobs)
     md = render_mod.render_markdown(rows, mode="oracle-nop", task_id="demo")
-    assert "Oracle mean:** **1.000**" in md
-    assert "No-Op mean:** **0.000**" in md
+    assert "| Oracle | `1.000` | 1 / 1 |" in md
+    assert "| No-Op | `0.000` | 1 / 1 |" in md
+    assert "✅" not in md and "❌" not in md and "Gates" not in md

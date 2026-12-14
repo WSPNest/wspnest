@@ -422,29 +422,31 @@ def check_pr_description(body: str, *, is_task_pr: bool = False) -> CheckResult:
 
 def render_markdown(results: list[CheckResult]) -> str:
     all_ok = all(r.passed for r in results)
-    status = "✅ PASSED" if all_ok else "❌ FAILED"
+    icon = "✅" if all_ok else "❌"
     lines = [
         "<!-- wspnest-static-checks -->",
-        f"## WSPNest Static Checks: {status}",
+        f"### Static Checks {icon}",
         "",
-        "| Check | Status | Summary |",
-        "|---|---|---|",
+        "| Check | Result |",
+        "|---|---|",
     ]
     for r in results:
-        badge = "✅ PASS" if r.passed else "❌ FAIL"
-        summary = r.details[0] if r.details else ""
-        if len(r.details) > 1:
-            summary += f" (+{len(r.details) - 1} more)"
-        lines.append(f"| `{r.name}` | **{badge}** | {summary} |")
+        badge = "✅" if r.passed else "❌"
+        lines.append(f"| `{r.name}` | {badge} |")
 
     failed = [r for r in results if not r.passed]
     if failed:
-        lines.append("")
-        lines.append("### Failure details")
+        lines.extend([
+            "",
+            "<details><summary>Failure details</summary>",
+            "",
+        ])
         for r in failed:
-            lines.append(f"#### `{r.name}`")
+            lines.append(f"**`{r.name}`**")
             for item in r.details[:25]:
                 lines.append(f"- {item}")
+            lines.append("")
+        lines.append("</details>")
     lines.append("")
     return "\n".join(lines)
 
