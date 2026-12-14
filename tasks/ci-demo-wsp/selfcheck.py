@@ -1,4 +1,4 @@
-"""Fast CPU selfcheck for ci-demo-wsp (used by `uv run wspnest check ci-demo-wsp`)."""
+"""Fast CPU selfcheck for ci-demo-wsp (used by `uv run wspnest lint` and `quality.json` checks)."""
 from __future__ import annotations
 
 import json

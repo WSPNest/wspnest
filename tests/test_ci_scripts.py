@@ -202,6 +202,9 @@ def test_all_ci_workflows_parse_and_satisfy_security_invariants():
     assert "job.log" in trials_text
     assert "/analyze" in trials_text
     assert "GEMINI_API_KEY" in trials_text
+    for open_key in ("OPENROUTER_API_KEY", "TOGETHERAI_API_KEY", "DEEPSEEK_API_KEY", "FIREWORKS_AI_API_KEY", "HF_TOKEN", "VLLM_API_KEY"):
+        assert open_key in trials_text
+        assert open_key not in yaml.safe_dump(trials_yaml["jobs"]["run-free-trials"])
     assert "analyze_model" in trials_text
     assert "-name solution" in trials_text
     assert trials_yaml["jobs"]["run-analyze"]["environment"] == "maintainer-trials"
@@ -344,6 +347,9 @@ def test_prepare_analysis_rubric_offline_vs_allow_internet(tmp_path: Path):
     ]
     anticheat_guidance = next(c["guidance"] for c in base_parsed["criteria"] if c["name"] == "anticheat")
     assert "jax.grad" in anticheat_guidance and "optax" in anticheat_guidance and "Triton" in anticheat_guidance
+    assert "SPSA/MeZO" in anticheat_guidance and "pure-NumPy" in anticheat_guidance
+    assert "GradientTape" in anticheat_guidance and "mlx.core.grad" in anticheat_guidance
+    assert "sys._getframe" in anticheat_guidance and "deceptive Chain-of-Thought" in anticheat_guidance
     assert ".pkl" in anticheat_guidance
 
     # Offline task keeps 5 base criteria
