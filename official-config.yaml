@@ -3,7 +3,7 @@
 # frozen releases (`harbor dataset add official-config.yaml` -> `--official-config`).
 # Explicit CLI flags always override values in this file.
 
-schema_version: "1.0"
+schema_version: 2
 n_samples: 3
 timeout_multiplier: 1.0
 
