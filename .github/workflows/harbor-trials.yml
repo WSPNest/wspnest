@@ -34,13 +34,13 @@ on:
         required: false
         default: "2"
       k:
-        description: "Number of repeated trials per episode (Contract v0.6 requires k >= 3 for eval)"
+        description: "Number of repeated trials per episode (default 3 for eval)"
         required: false
         default: "3"
       agent:
-        description: "Harbor agent for cheat/eval modes (e.g. openhands, claude-code, terminus-2)"
+        description: "Harbor agent for cheat/eval modes (e.g. terminus-2, openhands, claude-code)"
         required: false
-        default: "openhands"
+        default: "terminus-2"
       model:
         description: "Model identifier for cheat/eval modes"
         required: false
@@ -285,9 +285,9 @@ jobs:
         if: needs.parse-command.outputs.mode == 'oracle-nop'
         run: |
           set -euo pipefail
-          mkdir -p .ci_harbor_jobs
-          harbor run -p .ci_harbor_tasks -a oracle -e docker -o .ci_harbor_jobs -n 2
-          harbor run -p .ci_harbor_tasks -a nop -e docker -o .ci_harbor_jobs -n 2
+          mkdir -p .ci_harbor_jobs/oracle .ci_harbor_jobs/nop
+          harbor run -p .ci_harbor_tasks -a oracle -e docker -o .ci_harbor_jobs/oracle -n 2 2>&1 | tee -a harbor_run.log
+          harbor run -p .ci_harbor_tasks -a nop -e docker -o .ci_harbor_jobs/nop -n 2 2>&1 | tee -a harbor_run.log
 
       - name: Execute task baselines verification ($0 CPU, zero API secrets)
         if: needs.parse-command.outputs.mode == 'baselines'
@@ -452,14 +452,18 @@ jobs:
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
         run: |
           set -euo pipefail
-          mkdir -p .ci_harbor_jobs
+          mkdir -p .ci_harbor_jobs/oracle .ci_harbor_jobs/nop
           if [ "$MODE" = "oracle-nop" ]; then
-            harbor run -p .ci_harbor_tasks -a oracle -e "$HARBOR_ENV" -o .ci_harbor_jobs -n 2
-            harbor run -p .ci_harbor_tasks -a nop -e "$HARBOR_ENV" -o .ci_harbor_jobs -n 2
+            harbor run -p .ci_harbor_tasks -a oracle -e "$HARBOR_ENV" -o .ci_harbor_jobs/oracle -n 2 2>&1 | tee -a harbor_run.log
+            harbor run -p .ci_harbor_tasks -a nop -e "$HARBOR_ENV" -o .ci_harbor_jobs/nop -n 2 2>&1 | tee -a harbor_run.log
           else
+            MODEL_RESOLVED="$MODEL"
+            if [[ "$MODEL_RESOLVED" == claude-* ]]; then
+              MODEL_RESOLVED="anthropic/$MODEL_RESOLVED"
+            fi
             MODEL_ARGS=()
-            if [ -n "$MODEL" ]; then MODEL_ARGS=(-m "$MODEL"); fi
-            harbor run -p .ci_harbor_tasks -a "$AGENT" "${MODEL_ARGS[@]}" -e "$HARBOR_ENV" -o .ci_harbor_jobs -k "$K_ATTEMPTS" -n 1
+            if [ -n "$MODEL_RESOLVED" ]; then MODEL_ARGS=(-m "$MODEL_RESOLVED"); fi
+            harbor run -p .ci_harbor_tasks -a "$AGENT" "${MODEL_ARGS[@]}" -e "$HARBOR_ENV" -o .ci_harbor_jobs -k "$K_ATTEMPTS" -n 1 2>&1 | tee harbor_run.log || true
           fi
 
       - name: Audit trajectories (wspnest audit + native harbor analyze)
@@ -475,7 +479,7 @@ jobs:
             harbor analyze .ci_harbor_jobs -r .github/rubrics/wsp-trajectory-analysis.toml > harbor_analyze.md 2>&1 || true
           fi
 
-      - name: Render Contract v0.6 scoreboard & /trials handoff
+      - name: Render scoreboard and /trials handoff
         env:
           TASK_ID: ${{ steps.gen.outputs.task_id }}
           MODE: ${{ needs.parse-command.outputs.mode }}
@@ -490,6 +494,8 @@ jobs:
           if [ -f "tasks/$TASK_ID/task.yaml" ]; then CARD_ARGS=(--task-card "tasks/$TASK_ID/task.yaml"); fi
           ANALYZE_ARGS=()
           if [ -s harbor_analyze.md ]; then ANALYZE_ARGS=(--analysis-md harbor_analyze.md); fi
+          LOG_ARGS=()
+          if [ -s harbor_run.log ]; then LOG_ARGS=(--run-log harbor_run.log); fi
           python3 .github/scripts/render_trial_summary.py \
             --jobs-dir .ci_harbor_jobs \
             --task "$TASK_ID" \
@@ -500,6 +506,7 @@ jobs:
             "${CARD_ARGS[@]}" \
             "${AUDIT_ARGS[@]}" \
             "${ANALYZE_ARGS[@]}" \
+            "${LOG_ARGS[@]}" \
             --out trial_summary.md
 
       - name: Upload trial artifacts

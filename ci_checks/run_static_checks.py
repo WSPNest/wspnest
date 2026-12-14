@@ -342,7 +342,7 @@ def check_reward_contract_and_baselines(root: Path = ROOT, task_ids: list[str] |
         if not any_scored:
             errors.append(f"tasks/{tid}/task.yaml: at least one baseline must report a numeric score in [0, 1]")
 
-        # Contract v0.6 Sec. 9: validate known_issues.yaml schema when present
+        # Validate known_issues.yaml schema when present
         ki_path = tdir / "known_issues.yaml"
         if ki_path.is_file():
             ki_data = yaml.safe_load(ki_path.read_text(encoding="utf-8"))

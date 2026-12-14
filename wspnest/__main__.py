@@ -117,7 +117,7 @@ def cmd_lint(a):
         scope = f"task {task_id}" if task_id else "all tasks & releases"
         print(f"[PASS] validate ({scope})")
 
-    # 2. Static CI checks script when present (PR #5)
+    # 2. Static CI checks script when present
     static_script = os.path.join(ROOT, "ci_checks", "run_static_checks.py")
     if os.path.isfile(static_script):
         cmd = [sys.executable, static_script, "--skip-validate"]
