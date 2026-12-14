@@ -1,0 +1,242 @@
+name: Demo End-to-End CI Simulation (DO NOT MERGE)
+
+# Demo-only workflow on `demo/ci-e2e-walkthrough` (PR #27) to simulate the entire
+# WSPNest pipeline live on GitHub Actions BEFORE merging PRs #5, #6, #8, #25, or Emmy's PR into `main`.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  # Stage 1 ($0 CPU, zero secrets): Static preflight, live baselines, live Harbor Docker oracle/nop, v0.6 scoreboard
+  demo-free-cpu-trials:
+    name: "Demo 1: Free CPU Baselines + Harbor Oracle/NOP ($0)"
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout demo PR
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install lightweight CPU deps & Harbor
+        run: |
+          pip install pyyaml numpy pytest harbor
+
+      - name: Run static preflight & live baselines
+        run: |
+          set -euo pipefail
+          PYTHONPATH=. python3 ci_checks/run_static_checks.py --tasks ci-demo-wsp
+          PYTHONPATH=. python3 -m wspnest baselines ci-demo-wsp --run | tee demo_baselines.json
+
+      - name: Build Harbor episodes & run live Docker oracle + nop
+        run: |
+          set -euo pipefail
+          PYTHONPATH=. python3 -m wspnest build ci-demo-wsp --out .demo_harbor_tasks
+          mkdir -p .demo_harbor_jobs
+          harbor run -p .demo_harbor_tasks -a oracle -e docker -o .demo_harbor_jobs -n 2
+          harbor run -p .demo_harbor_tasks -a nop -e docker -o .demo_harbor_jobs -n 2
+
+      - name: Render Contract v0.6 MLS-Bench Eq. 1 & retention scoreboard
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/render_trial_summary.py \
+            --jobs-dir .demo_harbor_jobs \
+            --task ci-demo-wsp \
+            --mode oracle-nop \
+            --head-sha "$HEAD_SHA" \
+            --task-card tasks/ci-demo-wsp/task.yaml \
+            --out demo_oracle_scoreboard.md
+
+      - name: Post live oracle/nop & baselines report on PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- wspnest-demo-free-trials -->';
+            const sb = fs.readFileSync('demo_oracle_scoreboard.md', 'utf8');
+            const base = fs.readFileSync('demo_baselines.json', 'utf8').trim();
+            const body = `${marker}\n## Live Demo Stage 1: Free CPU Baselines + Harbor Oracle/NOP ($0)\n\n${sb}\n<details><summary>Live <code>baselines --run</code> output</summary>\n\n\`\`\`json\n${base}\n\`\`\`\n</details>\n`;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              per_page: 100,
+            });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner: context.repo.owner, repo: context.repo.repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner: context.repo.owner, repo: context.repo.repo, issue_number: context.issue.number, body });
+            }
+
+  # Stage 2 (Anthropic API): Live Phase 1 LLM Judge dry-run over REVIEW.md using Emmy's 16 TOML criteria
+  demo-phase1-llm-judge:
+    name: "Demo 2: Live Phase 1 LLM Judge (16 TOML Criteria)"
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    needs: demo-free-cpu-trials
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout demo PR
+        uses: actions/checkout@v4
+
+      - name: Run 16-criterion Phase 1 rubric evaluation on tasks/ci-demo-wsp/REVIEW.md
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          JUDGE_MODEL: ${{ vars.WSPNEST_JUDGE_MODEL || 'claude-sonnet-5-5' }}
+        run: |
+          python3 - <<'PY'
+          import json, os, tomllib, urllib.request
+          from pathlib import Path
+
+          if not os.environ.get("ANTHROPIC_API_KEY"):
+              Path("demo_judge.md").write_text("ANTHROPIC_API_KEY repo secret not configured; skipped Phase 1 LLM judge demo.\n")
+              raise SystemExit(0)
+
+          rubric = {}
+          for rel in ("rubrics/task-proposal.toml", "rubrics/task-implementation.toml"):
+              data = tomllib.loads(Path(rel).read_text(encoding="utf-8"))
+              for row in data["criteria"]:
+                  rubric[row["id"]] = row
+
+          review_md = Path("tasks/ci-demo-wsp/REVIEW.md").read_text(encoding="utf-8")
+          prompt = (
+              "Assess each rubric entry independently against the author report. "
+              "Return ONLY a JSON array with one object per id: id, verdict (PASS or FAIL), "
+              "reason (<180 chars), quote (verbatim substring >=8 chars from the report for PASS, empty allowed for FAIL). "
+              "No markdown fences."
+          )
+          req = urllib.request.Request(
+              "https://api.anthropic.com/v1/messages",
+              data=json.dumps({
+                  "model": os.environ["JUDGE_MODEL"],
+                  "max_tokens": 4000,
+                  "system": prompt + "\nCriteria:\n" + json.dumps(rubric),
+                  "messages": [{"role": "user", "content": review_md}],
+              }).encode("utf-8"),
+              headers={
+                  "x-api-key": os.environ["ANTHROPIC_API_KEY"],
+                  "anthropic-version": "2023-06-01",
+                  "content-type": "application/json",
+              },
+          )
+          with urllib.request.urlopen(req, timeout=90) as resp:
+              body = json.loads(resp.read().decode("utf-8"))
+          text = "".join(b.get("text", "") for b in body.get("content", []) if b.get("type") == "text").strip()
+          if text.startswith("```"):
+              text = "\n".join(text.splitlines()[1:-1]).strip()
+          rows = json.loads(text)
+          lines = [
+              f"Model: `{os.environ['JUDGE_MODEL']}` | Evaluated **{len(rows)}** Phase 1 criteria (3 trajectory criteria held until organizer `/trials`).",
+              "",
+              "| Criterion | Verdict | Reason | Verbatim Quote Verified |",
+              "|---|---|---|---|",
+          ]
+          for r in rows:
+              q = str(r.get("quote", ""))
+              verified = "yes" if (len(q.strip()) >= 8 and q in review_md) else ("n/a" if r["verdict"] == "FAIL" else "NO")
+              lines.append(f"| `{r['id']}` | **{r['verdict']}** | {str(r.get('reason','')).replace('|', '/')} | {verified} |")
+          Path("demo_judge.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+
+      - name: Post Phase 1 LLM Judge simulation report on PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- wspnest-demo-phase1-judge -->';
+            const report = fs.readFileSync('demo_judge.md', 'utf8');
+            const body = `${marker}\n## Live Demo Stage 2: Phase 1 LLM Evidence Judge (Emmy's 16 Criteria)\n\n${report}\n`;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              per_page: 100,
+            });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner: context.repo.owner, repo: context.repo.repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner: context.repo.owner, repo: context.repo.repo, issue_number: context.issue.number, body });
+            }
+
+  # Stage 3 (Protected `maintainer-trials` environment): Pauses for non-author approval, then runs 1 live agent eval + audit + analyze
+  demo-protected-agent-eval:
+    name: "Demo 3: Protected Maintainer Eval + Audit + Analyze"
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    needs: demo-phase1-llm-judge
+    environment: maintainer-trials
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout demo PR
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install lightweight CPU deps & Harbor
+        run: |
+          pip install pyyaml numpy pytest harbor
+
+      - name: Run 1 live Harbor eval episode (claude-code + claude-sonnet-5-5), wspnest audit & harbor analyze
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          JUDGE_MODEL: ${{ vars.WSPNEST_JUDGE_MODEL || 'claude-sonnet-5-5' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          PYTHONPATH=. python3 -m wspnest build ci-demo-wsp --out .demo_eval_tasks --opt limit=1
+          mkdir -p .demo_eval_jobs
+          harbor run -p .demo_eval_tasks -a claude-code -m "$JUDGE_MODEL" -e docker -o .demo_eval_jobs -n 1 || true
+          PYTHONPATH=. python3 -m wspnest audit .demo_eval_jobs --json-out audit_report.json || true
+          if harbor analyze --help >/dev/null 2>&1; then
+            harbor analyze .demo_eval_jobs -r .github/rubrics/wsp-trajectory-analysis.toml > harbor_analyze.md 2>&1 || true
+          fi
+          ANALYZE_ARGS=()
+          if [ -s harbor_analyze.md ]; then ANALYZE_ARGS=(--analysis-md harbor_analyze.md); fi
+          AUDIT_ARGS=()
+          if [ -f audit_report.json ]; then AUDIT_ARGS=(--audit-json audit_report.json); fi
+          python3 .github/scripts/render_trial_summary.py \
+            --jobs-dir .demo_eval_jobs \
+            --task ci-demo-wsp \
+            --mode eval \
+            --agent claude-code \
+            --model "$JUDGE_MODEL" \
+            --head-sha "$HEAD_SHA" \
+            --task-card tasks/ci-demo-wsp/task.yaml \
+            "${AUDIT_ARGS[@]}" \
+            "${ANALYZE_ARGS[@]}" \
+            --out demo_eval_scoreboard.md
+
+      - name: Post live agent eval, anti-cheat & /trials handoff on PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- wspnest-demo-eval-trials -->';
+            const body = `${marker}\n## Live Demo Stage 3: Protected Maintainer Eval + Anti-Cheat + Trajectory Analysis\n\n` + fs.readFileSync('demo_eval_scoreboard.md', 'utf8');
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              per_page: 100,
+            });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner: context.repo.owner, repo: context.repo.repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner: context.repo.owner, repo: context.repo.repo, issue_number: context.issue.number, body });
+            }

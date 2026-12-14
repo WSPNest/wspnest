@@ -1,3 +1,4 @@
+<!-- Open every new PR as a **Draft PR** first (`Create draft pull request`). Keep it in Draft until `Static Checks & Tests` passes and local checks are complete, then click **Ready for review** to auto-assign 3 reviewers and enable the 2-approval gate. -->
 <!-- Write a short imperative first sentence describing what this PR does and why. -->
 
 ## Summary
