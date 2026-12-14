@@ -239,30 +239,47 @@ def test_workflow_yaml_parses():
     tpl = ROOT / ".github" / "pull_request_template.md"
     assert tpl.is_file()
     tpl_text = tpl.read_text(encoding="utf-8")
-    assert "## Summary" in tpl_text and "## Verification" in tpl_text
+    assert "## Summary" in tpl_text and "## Scores" in tpl_text and "## Checklist" in tpl_text
+    assert "## Verification" not in tpl_text
 
 
 def test_pr_description_check():
     bad = sc.check_pr_description("fix stuff", is_task_pr=False)
     assert not bad.passed
 
-    missing_meas = sc.check_pr_description(
-        "## Summary\nAdd a new write task for testing.\n\n## Verification\n- pytest passes\n",
-        is_task_pr=True,
-    )
-    assert not missing_meas.passed
-    assert any("Measurements" in d for d in missing_meas.details)
-
-    good_task = sc.check_pr_description(
-        "## Summary\nAdd demo task.\n\n## Measurements\n| Baseline | Score |\n\n## Verification\n- pytest passes\n",
-        is_task_pr=True,
-    )
-    assert good_task.passed
+    # Non-task PR passes with Summary only (no Verification section required)
     good_non_task = sc.check_pr_description(
-        "## Summary\nUpdate static checks workflow.\n\n## Verification\n- pytest passes\n",
+        "## Summary\nUpdate static checks workflow so task PRs require score tables.\n",
         is_task_pr=False,
     )
     assert good_non_task.passed
+
+    # Task PR missing a Scores/Baselines section fails
+    missing_scores = sc.check_pr_description(
+        "## Summary\nAdd a new write task for testing neural weight surgery.\n",
+        is_task_pr=True,
+    )
+    assert not missing_scores.passed
+    assert any("Scores / Baselines" in d for d in missing_scores.details)
+    assert any("Markdown score table" in d for d in missing_scores.details)
+
+    # Task PR with unfilled blank template table (no numbers) fails
+    blank_template = (ROOT / ".github" / "pull_request_template.md").read_text(encoding="utf-8")
+    res_blank = sc.check_pr_description(blank_template, is_task_pr=True)
+    assert not res_blank.passed
+    assert any("at least 2 numeric" in d for d in res_blank.details)
+
+    # Task PR with populated Markdown score table (no Verification needed) passes
+    good_task = sc.check_pr_description(
+        "## Summary\nAdd demo task for weight-space evaluation.\n\n"
+        "## Scores\n"
+        "| Method | Role | Uses Gradients | Score | Retention |\n"
+        "|---|---|---|---:|---:|\n"
+        "| No-Op | Weak (`x_floor`) | No | 0.000 | 1.000 |\n"
+        "| Ridge classical | Strong (`x_ref`) | No | 0.206 | 1.000 |\n",
+        is_task_pr=True,
+    )
+    assert good_task.passed, good_task.details
 
 
 def test_unbounded_open_ended_task_passes_reward_contract(tmp_path: Path):

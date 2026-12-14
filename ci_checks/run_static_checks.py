@@ -579,10 +579,34 @@ def check_reward_contract_and_baselines(root: Path = ROOT, task_ids: list[str] |
 
 
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_MD_TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$")
+_SCORE_NUM_RE = re.compile(r"(?:^|[\s(±~<>≈=])[-+]?\d+(?:\.\d+)?%?(?:$|[\s),/±])")
+
+
+def _count_scored_markdown_table_rows(text: str) -> int:
+    """Count data rows in Markdown tables that have a non-empty label and at least one numeric score cell."""
+    lines = text.splitlines()
+    best_count = 0
+    i = 0
+    while i < len(lines) - 1:
+        if "|" in lines[i] and _MD_TABLE_SEP_RE.match(lines[i + 1]):
+            scored_rows = 0
+            j = i + 2
+            while j < len(lines) and "|" in lines[j] and lines[j].strip():
+                raw_cells = [c.strip().strip("`*") for c in lines[j].strip().strip("|").split("|")]
+                if len(raw_cells) >= 2 and raw_cells[0]:
+                    if any(_SCORE_NUM_RE.search(cell) for cell in raw_cells[1:] if cell):
+                        scored_rows += 1
+                j += 1
+            best_count = max(best_count, scored_rows)
+            i = j
+        else:
+            i += 1
+    return best_count
 
 
 def check_pr_description(body: str, *, is_task_pr: bool = False) -> CheckResult:
-    """Verify PR descriptions include standard sections (Summary/What changed, Verification, and Measurements on task PRs)."""
+    """Verify PR descriptions include a Summary section and, for task PRs, a populated Markdown score table."""
     cleaned = _HTML_COMMENT_RE.sub("", body or "").strip()
     if len(cleaned) < 40:
         return CheckResult(
@@ -595,17 +619,22 @@ def check_pr_description(body: str, *, is_task_pr: bool = False) -> CheckResult:
     errors: list[str] = []
     if not any(h in lower for h in ("## summary", "## what", "## why", "### summary", "### what")):
         errors.append("Missing a Summary / What changed section heading (e.g. `## Summary`).")
-    if not any(h in lower for h in ("## verification", "## checks", "## testing", "### verification", "### checks")):
-        errors.append("Missing a Verification / Checks section heading (e.g. `## Verification`).")
-    if is_task_pr and not any(
-        h in lower for h in ("## measurements", "## baselines", "## results", "### measurements", "### baselines")
-    ):
-        errors.append("Task PR is missing a Measurements / Baselines section (e.g. `## Measurements`).")
+    if is_task_pr:
+        if not any(
+            h in lower
+            for h in ("## score", "## measurements", "## baselines", "## results", "### score", "### measurements", "### baselines")
+        ):
+            errors.append("Task PR is missing a Scores / Baselines section heading (e.g. `## Scores`).")
+        scored_rows = _count_scored_markdown_table_rows(cleaned)
+        if scored_rows < 2:
+            errors.append(
+                f"Task PR must include a populated Markdown score table with at least 2 numeric baseline/score rows (found {scored_rows})."
+            )
 
     if errors:
         return CheckResult("pr description format", False, errors)
     kind = "task PR" if is_task_pr else "PR"
-    return CheckResult("pr description format", True, [f"Standard {kind} description sections verified."])
+    return CheckResult("pr description format", True, [f"Standard {kind} description format verified."])
 
 
 def render_markdown(results: list[CheckResult]) -> str:
