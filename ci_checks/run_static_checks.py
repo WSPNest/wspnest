@@ -422,7 +422,7 @@ def check_pr_description(body: str, *, is_task_pr: bool = False) -> CheckResult:
 
 def render_markdown(results: list[CheckResult]) -> str:
     all_ok = all(r.passed for r in results)
-    status = "PASSED" if all_ok else "FAILED"
+    status = "✅ PASSED" if all_ok else "❌ FAILED"
     lines = [
         "<!-- wspnest-static-checks -->",
         f"## WSPNest Static Checks: {status}",
@@ -431,7 +431,7 @@ def render_markdown(results: list[CheckResult]) -> str:
         "|---|---|---|",
     ]
     for r in results:
-        badge = "PASS" if r.passed else "FAIL"
+        badge = "✅ PASS" if r.passed else "❌ FAIL"
         summary = r.details[0] if r.details else ""
         if len(r.details) > 1:
             summary += f" (+{len(r.details) - 1} more)"

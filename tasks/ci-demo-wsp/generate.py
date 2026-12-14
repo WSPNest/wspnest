@@ -49,7 +49,8 @@ def _write_episode(ep_dir: Path, ep: dict, *, split: str, canary: str) -> None:
     (ep_dir / "environment" / "visible_data.json").write_text(json.dumps(ep["visible"]) + "\n", encoding="utf-8")
     (ep_dir / "environment" / "Dockerfile").write_text(
         "FROM python:3.12-slim\n"
-        "RUN pip install --no-cache-dir numpy==2.2.4\n"
+        "RUN apt-get update && apt-get install -y --no-install-recommends tmux && rm -rf /var/lib/apt/lists/*\n"
+        "RUN pip install --no-cache-dir numpy==2.2.4 asciinema==2.4.0\n"
         "WORKDIR /app\n"
         "COPY base_weights.json visible_data.json /app/\n",
         encoding="utf-8",

@@ -73,7 +73,7 @@ jobs:
             let body = fs.existsSync('static_checks.md')
               ? fs.readFileSync('static_checks.md', 'utf8')
               : `${marker}\n## WSPNest Static Checks\n`;
-            const pytestStatus = process.env.PYTEST_OUTCOME === 'success' ? '**PASS**' : '**FAIL**';
+            const pytestStatus = process.env.PYTEST_OUTCOME === 'success' ? '✅ **PASS**' : '❌ **FAIL**';
             body += `\n- Unit tests (\`pytest -q tests/\`): ${pytestStatus}\n`;
             const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,

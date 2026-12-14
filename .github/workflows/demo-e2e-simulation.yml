@@ -136,16 +136,20 @@ jobs:
           if text.startswith("```"):
               text = "\n".join(text.splitlines()[1:-1]).strip()
           rows = json.loads(text)
+          passed = sum(1 for r in rows if r.get("verdict") == "PASS")
+          failed = len(rows) - passed
           lines = [
-              f"Model: `{os.environ['JUDGE_MODEL']}` | Evaluated **{len(rows)}** pre-trial criteria (trajectory criteria wait for `/trials`).",
+              f"Model: `{os.environ['JUDGE_MODEL']}` | Summary: **✅ {passed} PASS, ❌ {failed} FAIL** across **{len(rows)}** pre-trial criteria (trajectory criteria wait for `/trials`).",
               "",
               "| Criterion | Verdict | Reason | Quote Verified |",
               "|---|---|---|---|",
           ]
           for r in rows:
               q = str(r.get("quote", ""))
-              verified = "yes" if (len(q.strip()) >= 8 and q in review_md) else ("n/a" if r["verdict"] == "FAIL" else "NO")
-              lines.append(f"| `{r['id']}` | **{r['verdict']}** | {str(r.get('reason','')).replace('|', '/')} | {verified} |")
+              is_pass = r.get("verdict") == "PASS"
+              verdict_badge = "✅ PASS" if is_pass else "❌ FAIL"
+              verified = "✅ yes" if (len(q.strip()) >= 8 and q in review_md) else ("-" if not is_pass else "❌ NO")
+              lines.append(f"| `{r['id']}` | **{verdict_badge}** | {str(r.get('reason','')).replace('|', '/')} | {verified} |")
           Path("demo_judge.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
           PY
 

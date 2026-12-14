@@ -260,9 +260,9 @@ def collect_trials(
 
         t_audit = audit_by_trial.get(trial_name)
         if t_audit is not None:
-            audit_str = "CLEAN" if t_audit.get("clean", True) else f"FLAGGED ({len(t_audit.get('flags', []))})"
+            audit_str = "✅ CLEAN" if t_audit.get("clean", True) else f"❌ FLAGGED ({len(t_audit.get('flags', []))})"
         else:
-            audit_str = "—"
+            audit_str = "-"
 
         rel_parts = reward_file.relative_to(jobs_dir).parts
         run_group = rel_parts[0] if len(rel_parts) >= 3 and rel_parts[0] in ("oracle", "nop") else ""
@@ -386,7 +386,7 @@ def render_markdown(
         "",
     ]
     if not rows:
-        lines.append("No Harbor trial `reward.txt` artifacts were produced.")
+        lines.append("❌ No Harbor trial `reward.txt` artifacts were produced.")
         if run_log_excerpt.strip():
             lines.extend([
                 "",
@@ -412,7 +412,7 @@ def render_markdown(
         lines.append(f"- **Oracle mean:** {o_str} | **No-Op mean:** {n_str}")
         if contract_violations:
             lines.append(
-                "- **Reward contract warning:** out-of-range reward on episode(s): "
+                "- ⚠️ **Reward contract warning:** out-of-range reward on episode(s): "
                 + ", ".join(f"`{e}`" for e in contract_violations)
             )
         lines.append("")
@@ -422,7 +422,7 @@ def render_markdown(
             rew = f"`{r['reward']:.3f}`" if r["reward"] is not None else "`err`"
             raw = f"`{r['raw_score']:.3f}`" if r["raw_score"] is not None else "-"
             ret = f"`{r['retention']:.3f}`" if r["retention"] is not None else "-"
-            gate = "PASS" if r["gates_passed"] is True else ("FAIL" if r["gates_passed"] is False else "-")
+            gate = "✅ PASS" if r["gates_passed"] is True else ("❌ FAIL" if r["gates_passed"] is False else "-")
             lines.append(f"| `{r.get('run_group') or '-'}` | `{r['episode']}` | `{r.get('setting', 'default')}` | {rew} | {raw} | {ret} | {gate} |")
         lines.append("")
         return "\n".join(lines)
@@ -455,13 +455,13 @@ def render_markdown(
             f"`R_s={summary['retention_s']:.3f}`, `R_e - R_s={summary['retention_delta']:+.3f}`"
         )
     if summary["headroom"] is not None:
-        h_badge = "PASS" if summary["headroom_ok"] else "WARN (< 3σ)"
+        h_badge = "✅ PASS" if summary["headroom_ok"] else "⚠️ WARN (< 3σ)"
         lines.append(f"- **Headroom (`H >= 3σ`):** `H={summary['headroom']:.3f}` vs `3σ={3 * summary['trial_sd']:.3f}` (**{h_badge}**)")
     if summary["n_scored"] < 3 and mode == "eval":
         lines.append(f"- **Trial count note:** Task Contract requires `k >= 3` trials per model (observed `{summary['n_scored']}`).")
     if contract_violations:
         lines.append(
-            "- **Reward contract warning:** out-of-range reward on episode(s): "
+            "- ⚠️ **Reward contract warning:** out-of-range reward on episode(s): "
             + ", ".join(f"`{e}`" for e in contract_violations)
         )
 
@@ -473,14 +473,14 @@ def render_markdown(
         rew = f"`{r['reward']:.3f}`" if r["reward"] is not None else "`err`"
         if r.get("out_of_range"):
             rew += " (!)"
-        raw = f"`{r['raw_score']:.3f}`" if r["raw_score"] is not None else "—"
-        ret = f"`{r['retention']:.3f}`" if r.get("retention") is not None else "—"
+        raw = f"`{r['raw_score']:.3f}`" if r["raw_score"] is not None else "-"
+        ret = f"`{r['retention']:.3f}`" if r.get("retention") is not None else "-"
         if r["gates_passed"] is True:
-            gate = "PASS"
+            gate = "✅ PASS"
         elif r["gates_passed"] is False:
-            gate = "FAIL"
+            gate = "❌ FAIL"
         else:
-            gate = "—"
+            gate = "-"
         lines.append(f"| `{r['episode']}` | `{r.get('setting', 'default')}` | {rew} | {raw} | {ret} | {gate} | {r['audit']} |")
 
     if analysis_excerpt.strip():
