@@ -10,6 +10,7 @@ Security model:
 """
 from __future__ import annotations
 
+import argparse
 import base64
 from datetime import date
 import json
@@ -149,8 +150,168 @@ def parse_review_command(body: str) -> tuple[bool, str | None]:
     return True, override
 
 
+_TASK_PRIORITY_FILES = [
+    "task.yaml",
+    "instruction.md",
+    "generate.py",
+    "verifier/score.py",
+    "verify.py",
+    "REVIEW.md",
+    "README.md",
+    "known_issues.yaml",
+    "quality.json",
+    "selfcheck.py",
+    "lib/baselines.py",
+    "data/baselines.json",
+]
+
+_EXTRA_FILE_RE = re.compile(r"^(?:(?:lib|verifier|solution)/)?[a-zA-Z0-9_.-]+\.(?:py|sh|md|toml|yaml|yml)$")
+
+
+def _extract_card_brief(card_text: str, fallback_id: str) -> str:
+    """Stdlib-only extractor for top-level task.yaml fields (id, kind, title, models, summary)."""
+    fields: dict[str, str] = {}
+    lines = card_text.splitlines()
+    i = 0
+    while i < len(lines):
+        m = re.match(r"^([a-zA-Z0-9_]+):\s*(.*)$", lines[i])
+        if m:
+            key, val = m.group(1), m.group(2).strip()
+            if val in (">", "|", ">-", "|-"):
+                block: list[str] = []
+                i += 1
+                while i < len(lines) and (lines[i].startswith((" ", "\t")) or not lines[i].strip()):
+                    if lines[i].strip():
+                        block.append(lines[i].strip())
+                    i += 1
+                fields[key] = " ".join(block)
+                continue
+            fields[key] = val.strip("'\"")
+        i += 1
+    tid = fields.get("id") or fallback_id
+    kind = fields.get("kind") or "?"
+    title = fields.get("title") or ""
+    models = fields.get("models") or ""
+    summary = fields.get("summary") or ""
+    summary_short = (summary[:200] + "...") if len(summary) > 200 else summary
+    pieces = [f"- `{tid}` ({kind})"]
+    if title:
+        pieces.append(f": {title}")
+    if models:
+        pieces.append(f" [models: {models}]")
+    if summary_short:
+        pieces.append(f" | {summary_short}")
+    return "".join(pieces)
+
+
+def build_existing_tasks_catalog(
+    *,
+    exclude_task: str = "",
+    current_pr_number: int | None = None,
+    include_open_prs: bool = False,
+    tasks_root: Path | None = None,
+) -> str:
+    """Build a compact catalog of existing merged tasks (and optionally open task PRs)."""
+    troot = tasks_root or (ROOT / "tasks")
+    merged_lines: list[str] = []
+    if troot.is_dir():
+        for entry in sorted(troot.iterdir()):
+            if not entry.is_dir() or entry.name.startswith("_") or entry.name == exclude_task:
+                continue
+            card = entry / "task.yaml"
+            if not card.is_file():
+                continue
+            try:
+                text = card.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            merged_lines.append(_extract_card_brief(text, entry.name))
+
+    open_pr_lines: list[str] = []
+    if include_open_prs and ENV.get("GH_TOKEN") and ENV.get("GITHUB_REPOSITORY"):
+        try:
+            open_prs = gh_pages("pulls?state=open")
+            for p in open_prs:
+                num = p.get("number")
+                if current_pr_number is not None and num == current_pr_number:
+                    continue
+                title = str(p.get("title") or "").strip()
+                head_ref = str((p.get("head") or {}).get("ref") or "")
+                if title.lower().startswith("task(") or head_ref.startswith("task/"):
+                    open_pr_lines.append(f"- PR #{num}: {title}")
+        except Exception:
+            pass
+
+    sections = ["=== Existing WSPNest Tasks & Open Task PRs (for distinctness check) ==="]
+    sections.append("Merged tasks on main:")
+    sections.extend(merged_lines or ["- (none)"])
+    if open_pr_lines:
+        sections.append("\nOther open task PRs:")
+        sections.extend(open_pr_lines[:40])
+    return "\n".join(sections)
+
+
+def _load_dotenv_if_present(dotenv_path: Path | None = None) -> None:
+    """Load simple KEY=VALUE lines from local `.env` without overwriting existing env vars."""
+    path = dotenv_path or (ROOT / ".env")
+    if not path.is_file():
+        return
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip().strip("'\"")
+        if key and val and not ENV.get(key):
+            ENV[key] = val
+
+
+def build_local_snapshot(
+    task: str,
+    *,
+    tasks_root: Path | None = None,
+    pr_body: str = "",
+) -> dict[str, Any]:
+    """Collect a bounded local text snapshot of `tasks/<task>/` for author self-checks."""
+    troot = tasks_root or (ROOT / "tasks")
+    task_dir = troot / task
+    if not task_dir.is_dir():
+        raise ValueError(f"Task directory not found: {task_dir}")
+    all_files: dict[str, Path] = {}
+    for p in sorted(task_dir.rglob("*")):
+        if p.is_file() and "__pycache__" not in p.parts:
+            rel = p.relative_to(task_dir).as_posix()
+            all_files[rel] = p
+
+    extra = sorted(f for f in all_files if _EXTRA_FILE_RE.fullmatch(f))
+    catalog = build_existing_tasks_catalog(exclude_task=task, include_open_prs=False, tasks_root=troot)
+    parts = [catalog]
+    if pr_body.strip():
+        parts.append("=== Draft PR Description ===\n" + pr_body.strip()[:6000])
+
+    included: list[str] = []
+    budget = 95000
+    for rel in dict.fromkeys(_TASK_PRIORITY_FILES + extra):
+        fpath = all_files.get(rel)
+        if not fpath or fpath.stat().st_size > 250000 or len(included) >= 18 or budget < 1500:
+            continue
+        content = fpath.read_text(encoding="utf-8", errors="replace")
+        limit = min(20000, budget)
+        if len(content) > limit:
+            half = limit // 2
+            content = content[:half] + "\n... [middle omitted] ...\n" + content[-half:]
+        budget -= len(content)
+        included.append(rel)
+        parts.append(f"=== tasks/{task}/{rel} ===\n{content}")
+
+    if "task.yaml" not in included:
+        raise ValueError(f"Missing tasks/{task}/task.yaml.")
+    return {"task": task, "files": included, "evidence": "\n\n".join(parts)}
+
+
 def build_snapshot(task: str, sha: str, pr: dict[str, Any]) -> dict[str, Any]:
-    """Collect a bounded read-only text snapshot of PR body and `tasks/<task>/` files."""
+    """Collect a bounded read-only text snapshot of PR body, catalog, and `tasks/<task>/` files."""
     prefix = f"tasks/{task}/"
     tree = gh_api(f"git/trees/{sha}?recursive=1")
     if tree.get("truncated"):
@@ -160,28 +321,19 @@ def build_snapshot(task: str, sha: str, pr: dict[str, Any]) -> dict[str, Any]:
         for e in tree.get("tree", [])
         if e.get("path", "").startswith(prefix) and e.get("mode") in ("100644", "100755")
     }
-    priority = [
-        "task.yaml",
-        "instruction.md",
-        "generate.py",
-        "verifier/score.py",
-        "verify.py",
-        "REVIEW.md",
-        "README.md",
-        "known_issues.yaml",
-        "quality.json",
-        "selfcheck.py",
-        "lib/baselines.py",
-        "data/baselines.json",
-    ]
-    extra = sorted(
-        f for f in files
-        if re.fullmatch(r"(?:(?:lib|verifier|solution)/)?[a-zA-Z0-9_.-]+\.(?:py|sh|md|toml|yaml|yml)", f)
+    extra = sorted(f for f in files if _EXTRA_FILE_RE.fullmatch(f))
+    catalog = build_existing_tasks_catalog(
+        exclude_task=task,
+        current_pr_number=pr.get("number"),
+        include_open_prs=True,
     )
-    parts = [f"=== PR #{pr.get('number')} Description ===\n" + (pr.get("body") or "(empty)")[:6000]]
+    parts = [
+        catalog,
+        f"=== PR #{pr.get('number')} Description ===\n" + (pr.get("body") or "(empty)")[:6000],
+    ]
     included: list[str] = []
     budget = 95000
-    for rel in dict.fromkeys(priority + extra):
+    for rel in dict.fromkeys(_TASK_PRIORITY_FILES + extra):
         entry = files.get(rel)
         if not entry or entry.get("size", 0) > 250000 or len(included) >= 18 or budget < 1500:
             continue
@@ -442,7 +594,52 @@ def run_quarterly_issue() -> None:
     print(f"Created quarterly review issue: {title}")
 
 
-def main() -> int:
+def run_local_review(
+    task: str,
+    *,
+    model_override: str | None = None,
+    pr_body_file: Path | None = None,
+    dry_run: bool = False,
+) -> int:
+    """Run the 9-criterion advisory pre-trial review locally using the author's own API key."""
+    _load_dotenv_if_present()
+    pr_body = pr_body_file.read_text(encoding="utf-8") if pr_body_file and pr_body_file.is_file() else ""
+    snap = build_local_snapshot(task, pr_body=pr_body)
+    rubric = load_rubric(PRE_TRIAL_RUBRIC)
+    model = resolve_judge_model(model_override)
+
+    if dry_run:
+        print(f"Local pre-trial snapshot for `{task}` ({len(snap['files'])} files, {len(snap['evidence'])} chars, model={model}):")
+        print("  Files:", ", ".join(snap["files"]))
+        print("  Criteria:", ", ".join(rubric.keys()))
+        return 0
+
+    if not ENV.get("ANTHROPIC_API_KEY"):
+        print("ANTHROPIC_API_KEY is not set (export it or add it to your local .env file).", file=sys.stderr)
+        return 2
+
+    results = call_judge(rubric, snap["evidence"], model)
+    md, totals = render_review_comment(
+        [{"task": task, "files": snap["files"], "results": results}],
+        sha="local",
+        model=model,
+    )
+    print(md)
+    print(f"Summary: {totals['PASS']} pass, {totals['WARN']} warn, {totals['FAIL']} fail (advisory)")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    cli_args = sys.argv[1:] if argv is None else argv
+    if cli_args and cli_args[0] == "--local":
+        ap = argparse.ArgumentParser(description="Run WSPNest advisory pre-trial quality review locally.")
+        ap.add_argument("--local", required=True, metavar="TASK_ID", help="Task ID under tasks/")
+        ap.add_argument("--model", default=None, help="Anthropic model alias or ID (default: sonnet)")
+        ap.add_argument("--pr-body", type=Path, default=None, help="Optional path to a draft PR description Markdown file")
+        ap.add_argument("--dry-run", action="store_true", help="Inspect snapshot files without calling Anthropic")
+        ns = ap.parse_args(cli_args)
+        return run_local_review(ns.local, model_override=ns.model, pr_body_file=ns.pr_body, dry_run=ns.dry_run)
+
     event_name = ENV.get("GITHUB_EVENT_NAME", "")
     if event_name == "schedule":
         run_quarterly_issue()
@@ -452,6 +649,7 @@ def main() -> int:
     model_override: str | None = None
     dry_run = False
     allow_draft = False
+    comment_actor: str | None = None
 
     if event_name == "workflow_dispatch":
         inputs = event.get("inputs") or {}
@@ -466,11 +664,7 @@ def main() -> int:
         matched, model_override = parse_review_command((event.get("comment") or {}).get("body", ""))
         if not matched:
             return 0
-        actor = str(((event.get("comment") or {}).get("user") or {}).get("login", "")).lower()
-        reviewers = load_reviewers()
-        if reviewers and actor not in reviewers:
-            print(f"Ignoring /review from non-reviewer @{actor}.")
-            return 0
+        comment_actor = str(((event.get("comment") or {}).get("user") or {}).get("login", "")).lower()
         pr_number = int(issue["number"])
         allow_draft = True
     else:
@@ -482,6 +676,21 @@ def main() -> int:
     if pr.get("state") != "open" or (pr.get("base") or {}).get("ref") != default_branch:
         print(f"Skipping PR #{pr_number}: closed or non-default base branch.")
         return 0
+
+    if comment_actor is not None:
+        reviewers = load_reviewers()
+        pr_author = str((pr.get("user") or {}).get("login", "")).lower()
+        base_repo = str(((pr.get("base") or {}).get("repo") or {}).get("full_name", "")).lower()
+        head_repo = str(((pr.get("head") or {}).get("repo") or {}).get("full_name", "")).lower()
+        is_fork = bool(base_repo and head_repo and base_repo != head_repo)
+        is_reviewer = bool(reviewers and comment_actor in reviewers)
+        is_same_repo_author = (comment_actor == pr_author) and not is_fork
+        if not is_reviewer and not is_same_repo_author:
+            print(f"Ignoring /review from @{comment_actor} (not a listed reviewer or same-repo PR author).")
+            return 0
+        # Non-maintainer PR authors use the default model; maintainers can override (e.g. `/review opus`).
+        if not is_reviewer:
+            model_override = None
 
     if pr.get("draft") and not allow_draft:
         print(f"Skipping draft PR #{pr_number} until marked ready for review (or triggered via /review).")

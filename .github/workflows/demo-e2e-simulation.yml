@@ -154,27 +154,12 @@ jobs:
               Path("demo_judge.md").write_text("ANTHROPIC_API_KEY secret is not configured; skipped pre-trial review.\n")
               raise SystemExit(0)
 
-          task_dir = Path("tasks/ci-demo-wsp")
-          rel_files = [
-              "task.yaml",
-              "generate.py",
-              "verifier/score.py",
-              "lib/baselines.py",
-              "lib/demo_model.py",
-              "known_issues.yaml",
-              "REVIEW.md",
-          ]
-          included = [f for f in rel_files if (task_dir / f).is_file()]
-          parts = ["=== PR Description ===\n" + os.environ.get("PR_BODY", "")[:6000]]
-          for f in included:
-              parts.append(f"=== tasks/ci-demo-wsp/{f} ===\n" + (task_dir / f).read_text(encoding="utf-8", errors="replace"))
-          evidence = "\n\n".join(parts)
-
+          snap = tq.build_local_snapshot("ci-demo-wsp", pr_body=os.environ.get("PR_BODY", ""))
           rubric = tq.load_rubric(tq.PRE_TRIAL_RUBRIC)
           model = tq.resolve_judge_model()
-          results = tq.call_judge(rubric, evidence, model)
+          results = tq.call_judge(rubric, snap["evidence"], model)
           body, _ = tq.render_review_comment(
-              [{"task": "ci-demo-wsp", "files": included, "results": results}],
+              [{"task": "ci-demo-wsp", "files": snap["files"], "results": results}],
               sha=sha,
               model=model,
           )
