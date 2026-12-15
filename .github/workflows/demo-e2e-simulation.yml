@@ -127,9 +127,9 @@ jobs:
               await github.rest.issues.createComment({ owner: context.repo.owner, repo: context.repo.repo, issue_number: context.issue.number, body });
             }
 
-  # Stage 2: Automated Task Quality Evidence Review (Phase 1)
+  # Stage 2: Advisory Pre-Trial Task Quality Review (9-criterion code snapshot)
   demo-phase1-llm-judge:
-    name: "Stage 2: Task Quality Evidence Review"
+    name: "Stage 2: Pre-Trial Task Quality Review"
     if: github.event.pull_request.head.repo.full_name == github.repository
     needs: demo-free-cpu-trials
     runs-on: ubuntu-latest
@@ -137,89 +137,61 @@ jobs:
       - name: Checkout PR
         uses: actions/checkout@v4
 
-      - name: Evaluate REVIEW.md against Task Quality rubric
+      - name: Evaluate task snapshot against 9-criterion pre-trial rubric
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           JUDGE_MODEL: ${{ vars.WSPNEST_JUDGE_MODEL || 'claude-sonnet-5-5' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
         run: |
-          python3 - <<'PY'
-          import json, os, tomllib, urllib.request
+          PYTHONPATH=. python3 - <<'PY'
+          import os
           from pathlib import Path
+          from ci_checks import task_quality as tq
 
+          sha = os.environ.get("HEAD_SHA", "")
           if not os.environ.get("ANTHROPIC_API_KEY"):
-              Path("demo_judge.md").write_text("ANTHROPIC_API_KEY secret is not configured; skipped evidence review.\n")
+              Path("demo_judge.md").write_text("ANTHROPIC_API_KEY secret is not configured; skipped pre-trial review.\n")
               raise SystemExit(0)
 
-          rubric = {}
-          for rel in ("rubrics/task-proposal.toml", "rubrics/task-implementation.toml"):
-              data = tomllib.loads(Path(rel).read_text(encoding="utf-8"))
-              for row in data["criteria"]:
-                  rubric[row["id"]] = row
-
-          review_md = Path("tasks/ci-demo-wsp/REVIEW.md").read_text(encoding="utf-8")
-          prompt = (
-              "Assess each rubric entry independently against the author report. "
-              "Return ONLY a JSON array with one object per id: id, verdict (PASS or FAIL), "
-              "reason (<180 chars), quote (verbatim substring >=8 chars from the report for PASS, empty allowed for FAIL). "
-              "No markdown fences."
-          )
-          req = urllib.request.Request(
-              "https://api.anthropic.com/v1/messages",
-              data=json.dumps({
-                  "model": os.environ["JUDGE_MODEL"],
-                  "max_tokens": 4000,
-                  "system": prompt + "\nCriteria:\n" + json.dumps(rubric),
-                  "messages": [{"role": "user", "content": review_md}],
-              }).encode("utf-8"),
-              headers={
-                  "x-api-key": os.environ["ANTHROPIC_API_KEY"],
-                  "anthropic-version": "2023-06-01",
-                  "content-type": "application/json",
-              },
-          )
-          with urllib.request.urlopen(req, timeout=90) as resp:
-              body = json.loads(resp.read().decode("utf-8"))
-          text = "".join(b.get("text", "") for b in body.get("content", []) if b.get("type") == "text").strip()
-          if text.startswith("```"):
-              text = "\n".join(text.splitlines()[1:-1]).strip()
-          rows = json.loads(text)
-          table_rows = []
-          passed = 0
-          for r in rows:
-              q = str(r.get("quote", ""))
-              is_pass = r.get("verdict") == "PASS"
-              reason = str(r.get("reason", "")).replace("|", "/")
-              if is_pass and not (len(q.strip()) >= 8 and q in review_md):
-                  is_pass = False
-                  reason = f"[unverified quote] {reason}"
-              if is_pass:
-                  passed += 1
-              verdict_badge = "✅" if is_pass else "❌"
-              table_rows.append(f"| `{r['id']}` | {verdict_badge} | {reason} |")
-          failed = len(rows) - passed
-          lines = [
-              f"✅ **{passed} passed** · ❌ **{failed} failed** (`{os.environ['JUDGE_MODEL']}`)",
-              "",
-              "| Criterion | Verdict | Reason |",
-              "|---|---|---|",
-              *table_rows,
+          task_dir = Path("tasks/ci-demo-wsp")
+          rel_files = [
+              "task.yaml",
+              "generate.py",
+              "verifier/score.py",
+              "lib/baselines.py",
+              "lib/demo_model.py",
+              "known_issues.yaml",
+              "REVIEW.md",
           ]
-          Path("demo_judge.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          included = [f for f in rel_files if (task_dir / f).is_file()]
+          parts = ["=== PR Description ===\n" + os.environ.get("PR_BODY", "")[:6000]]
+          for f in included:
+              parts.append(f"=== tasks/ci-demo-wsp/{f} ===\n" + (task_dir / f).read_text(encoding="utf-8", errors="replace"))
+          evidence = "\n\n".join(parts)
+
+          rubric = tq.load_rubric(tq.PRE_TRIAL_RUBRIC)
+          model = tq.resolve_judge_model()
+          results = tq.call_judge(rubric, evidence, model)
+          body, _ = tq.render_review_comment(
+              [{"task": "ci-demo-wsp", "files": included, "results": results}],
+              sha=sha,
+              model=model,
+          )
+          Path("demo_judge.md").write_text(body, encoding="utf-8")
           PY
 
-      - name: Post Task Quality Evidence Review report
+      - name: Post Pre-Trial Task Quality Review report
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
-            const marker = '<!-- wspnest-demo-phase1-judge -->';
-            const report = fs.readFileSync('demo_judge.md', 'utf8').trim();
+            const marker = '<!-- wspnest-pre-trial-review -->';
+            const body = fs.readFileSync('demo_judge.md', 'utf8').trim() + '\n';
             const shortSha = (process.env.HEAD_SHA || '').slice(0, 7);
             const shaTag = shortSha ? `<!-- wspnest-sha:${shortSha} -->` : '';
-            const footer = shortSha ? `\n\n<sub>Commit <code>${shortSha}</code>. Updates in place for the same commit.</sub>` : '';
-            const body = `${marker}\n${shaTag}\n### Task Quality Review\n\n${report}${footer}\n`;
             const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -227,8 +199,8 @@ jobs:
               per_page: 100,
             });
             for (const c of comments) {
-              if (!c.body || !c.body.includes(marker)) continue;
-              if (shaTag && c.body.includes(shaTag)) continue;
+              if (!c.body || (!c.body.includes(marker) && !c.body.includes('<!-- wspnest-demo-phase1-judge -->'))) continue;
+              if (shaTag && c.body.includes(marker) && c.body.includes(shaTag)) continue;
               try {
                 await github.graphql(
                   `mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { minimizedComment { isMinimized } } }`,
