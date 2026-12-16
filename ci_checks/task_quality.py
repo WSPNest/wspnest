@@ -1,12 +1,14 @@
-"""Advisory pre-trial task quality review and quarterly re-evaluation.
+"""Pre-trial task quality review, appeals/waivers, and quarterly re-evaluation.
 
 Security model:
 - Runs strictly from the trusted default branch (`main`).
 - Never checks out, imports, or executes untrusted PR code.
 - Reads public PR files as plain text via the GitHub Trees/Blobs API (`snapshot`).
-- Posts one sticky, advisory Markdown summary comment per commit (collapsing
-  older commits as outdated) so the 2 required human reviewers make the final
-  merge decision without brittle LLM merge blocks.
+- Posts one bot-authored sticky Markdown summary comment per commit (collapsing
+  older commits as outdated). Supports author rebuttals (`/appeal`) and
+  commit-scoped non-author maintainer waivers (`/waive`, `/unwaive`) with zero
+  extra LLM calls, and can switch from `advisory` (default) to `blocking` via
+  the `WSPNEST_QUALITY_ENFORCE` repository variable.
 """
 from __future__ import annotations
 
@@ -28,6 +30,8 @@ PRE_TRIAL_RUBRIC = ROOT / "rubrics" / "pre-trial-quality.toml"
 REEVAL_RUBRIC = ROOT / "rubrics" / "task-reevaluation.toml"
 CONTEXT = "WSPNest / pre-trial quality"
 COMMENT_MARKER = "<!-- wspnest-pre-trial-review -->"
+STATE_MARKER_RE = re.compile(r"<!--\s*wspnest-review-state:([A-Za-z0-9+/=_-]+)\s*-->")
+URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 TASK_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 DEFAULT_JUDGE_MODEL = "claude-sonnet-5-5"
 MODEL_ALIASES = {
@@ -138,16 +142,118 @@ def detect_changed_tasks(files: list[dict[str, Any]]) -> list[str]:
     return sorted(found)
 
 
+def get_enforcement_mode() -> str:
+    """Return 'blocking' when WSPNEST_QUALITY_ENFORCE=blocking, else 'advisory'."""
+    mode = (ENV.get("QUALITY_ENFORCE") or "advisory").strip().lower()
+    return "blocking" if mode == "blocking" else "advisory"
+
+
 def parse_review_command(body: str) -> tuple[bool, str | None]:
     """Parse `/review [sonnet|opus|<model>]` comment; return `(matched, model_override)`."""
-    text = (body or "").strip()
-    if not text:
+    cmd, args = parse_quality_command(body)
+    if cmd != "review":
         return False, None
-    tokens = text.split()
-    if tokens[0].lower() != "/review":
-        return False, None
-    override = tokens[1] if len(tokens) >= 2 else None
-    return True, override
+    return True, args.get("model")
+
+
+def parse_quality_command(body: str) -> tuple[str | None, dict[str, Any]]:
+    """Parse `/review`, `/appeal`, `/waive`, or `/unwaive` from the first line of a PR comment.
+
+    Examples (no manual SHA required; task=<id> is optional for single-task PRs):
+      /review
+      /review opus
+      /appeal baselines_and_headroom No gradient-free literature baseline exists yet.
+      /waive baselines_and_headroom Confirmed heuristic control is fair for this setting.
+      /waive task=my-task prompt_hygiene Constraint is task-shaped, false positive.
+      /unwaive baselines_and_headroom Re-evaluating after new baseline was found.
+    """
+    raw = (body or "").strip()
+    if not raw:
+        return None, {}
+    # Allow multi-line reasons by normalizing whitespace across the comment.
+    tokens = raw.split()
+    head = tokens[0].lower()
+    if head == "/review":
+        return "review", {"model": tokens[1] if len(tokens) >= 2 else None}
+    if head not in ("/appeal", "/waive", "/unwaive"):
+        return None, {}
+
+    cmd = head[1:]
+    rest = tokens[1:]
+    task_opt: str | None = None
+    criterion: str | None = None
+    reason_tokens: list[str] = []
+
+    for tok in rest:
+        if criterion is None and tok.lower().startswith("task="):
+            task_opt = tok.split("=", 1)[1].strip()
+            continue
+        if criterion is None:
+            criterion = tok.strip().strip("`")
+            continue
+        if not reason_tokens and task_opt is None and tok.lower().startswith("task="):
+            task_opt = tok.split("=", 1)[1].strip()
+            continue
+        reason_tokens.append(tok)
+
+    return cmd, {
+        "task": task_opt,
+        "criterion": criterion or "",
+        "reason": " ".join(reason_tokens).strip(),
+    }
+
+
+def is_bot_comment(comment: dict[str, Any]) -> bool:
+    """Return True only for comments authored by GitHub Actions (prevents spoofing)."""
+    login = str((comment.get("user") or {}).get("login") or "").lower()
+    app_slug = str((comment.get("performed_via_github_app") or {}).get("slug") or "").lower()
+    return login == "github-actions[bot]" or app_slug == "github-actions"
+
+
+def sanitize_cell_text(text: str, *, max_len: int = 260) -> str:
+    """Sanitize text for Markdown table cells: strip pipes, backticks, @mentions, and live URLs."""
+    cleaned = _normalize_ws(text)
+    cleaned = URL_RE.sub(lambda m: m.group(0).replace("://", "[:]//"), cleaned)
+    cleaned = cleaned.replace("|", "/").replace("`", "'").replace("@", "(at)")
+    return cleaned[:max_len]
+
+
+def encode_review_state(state: dict[str, Any]) -> str:
+    raw = json.dumps(state, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def decode_review_state(comment_body: str, expected_sha: str) -> dict[str, Any] | None:
+    """Extract cached review state from a bot comment if it matches `expected_sha`."""
+    m = STATE_MARKER_RE.search(comment_body or "")
+    if not m:
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(m.group(1).encode("ascii"))
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict) or data.get("sha") != expected_sha:
+        return None
+    if not isinstance(data.get("reports"), list):
+        return None
+    return data
+
+
+def load_cached_review_state(comments: list[dict[str, Any]], sha: str) -> dict[str, Any] | None:
+    """Load cached verdicts/waivers/appeals for `sha` strictly from our bot sticky comment."""
+    short_sha = sha[:7]
+    sha_tag = f"<!-- wspnest-sha:{short_sha} -->" if short_sha else ""
+    for c in reversed(comments):
+        if not is_bot_comment(c):
+            continue
+        body = c.get("body") or ""
+        if COMMENT_MARKER not in body or (sha_tag and sha_tag not in body):
+            continue
+        state = decode_review_state(body, sha)
+        if state is not None:
+            return state
+    return None
 
 
 _TASK_PRIORITY_FILES = [
@@ -429,7 +535,9 @@ def call_judge(
         "- WARN: Minor gap, incomplete detail, or something a human reviewer should verify.\n"
         "- FAIL: Concrete scientific, alignment, isolation, or prompt-hygiene defect in the snapshot.\n\n"
         "Do NOT fail a task just because REVIEW.md is absent or because live agent trials have not run yet; "
-        "live trials and trajectory analysis run separately in Harbor CI.\n\n"
+        "live trials and trajectory analysis run separately in Harbor CI. "
+        "If the PR description includes author rebuttals under Known shortcuts & appeals, evaluate those "
+        "arguments objectively against the actual files in the snapshot.\n\n"
         "Return ONLY a JSON array with one object per criterion: "
         '{"id": "...", "verdict": "PASS"|"WARN"|"FAIL", '
         '"reason": "concise plain-English explanation under 200 chars citing file/symbol", '
@@ -457,73 +565,171 @@ def call_judge(
     return parse_and_verify_rows(text, rubric, evidence)
 
 
+def compute_status(totals: dict[str, int], enforce_mode: str = "advisory") -> tuple[str, str]:
+    """Compute commit status `(state, description)` for advisory or blocking mode."""
+    parts = [f"{totals['PASS']} pass"]
+    if totals.get("WAIVED", 0):
+        parts.append(f"{totals['WAIVED']} waived")
+    parts.append(f"{totals['WARN']} warn")
+    parts.append(f"{totals['FAIL']} fail")
+    summary = ", ".join(parts)
+    if enforce_mode == "blocking" and totals["FAIL"] > 0:
+        return "failure", f"{summary}; fix, rebut in PR description, or /appeal"
+    return "success", f"{summary} ({enforce_mode})"
+
+
 def render_review_comment(
     reports: list[dict[str, Any]],
     *,
     sha: str,
     model: str,
+    waivers: dict[str, dict[str, str]] | None = None,
+    appeals: dict[str, dict[str, str]] | None = None,
+    enforce_mode: str = "advisory",
 ) -> tuple[str, dict[str, int]]:
-    """Render one clean, sticky advisory Markdown comment covering all changed tasks."""
+    """Render one clean, sticky Markdown comment covering all changed tasks."""
     short_sha = sha[:7]
-    totals = {"PASS": 0, "WARN": 0, "FAIL": 0}
+    waivers_map = waivers or {}
+    appeals_map = appeals or {}
+    totals = {"PASS": 0, "WAIVED": 0, "WARN": 0, "FAIL": 0}
     icon_map = {"PASS": "✅", "WARN": "⚠️", "FAIL": "❌"}
 
+    serialized_reports: list[dict[str, Any]] = []
     sections: list[str] = []
     for rep in reports:
         task = rep["task"]
-        results: dict[str, tuple[str, str]] = rep["results"]
-        files: list[str] = rep["files"]
-        t_pass = sum(1 for v, _ in results.values() if v == "PASS")
-        t_warn = sum(1 for v, _ in results.values() if v == "WARN")
-        t_fail = sum(1 for v, _ in results.values() if v == "FAIL")
+        raw_results = rep["results"]
+        files: list[str] = list(rep["files"])
+        norm_results: dict[str, list[str]] = {}
+        t_pass = t_waived = t_warn = t_fail = 0
+        rows_md: list[str] = []
+
+        for key, pair in raw_results.items():
+            verdict, reason = str(pair[0]), str(pair[1])
+            norm_results[key] = [verdict, reason]
+            item_key = f"{task}:{key}"
+            waiver = waivers_map.get(item_key)
+            appeal = appeals_map.get(item_key)
+            safe_reason = sanitize_cell_text(reason)
+
+            if waiver and verdict != "PASS":
+                t_waived += 1
+                w_by = sanitize_cell_text(waiver.get("by", "reviewer"), max_len=60)
+                w_reason = sanitize_cell_text(waiver.get("reason", ""), max_len=180)
+                cell_icon = "✅ Waived"
+                cell_note = f"Waived by `{w_by}`: {w_reason} *(judge {verdict}: {safe_reason})*"
+            else:
+                if verdict == "PASS":
+                    t_pass += 1
+                elif verdict == "FAIL":
+                    t_fail += 1
+                else:
+                    t_warn += 1
+                if appeal and verdict != "PASS":
+                    a_by = sanitize_cell_text(appeal.get("by", "author"), max_len=60)
+                    a_reason = sanitize_cell_text(appeal.get("reason", ""), max_len=180)
+                    cell_icon = f"{icon_map.get(verdict, '⚠️')} ⚖️"
+                    cell_note = f"{safe_reason} **Appeal (`{a_by}`):** {a_reason}"
+                else:
+                    cell_icon = icon_map.get(verdict, "⚠️")
+                    cell_note = safe_reason
+            rows_md.append(f"| `{key}` | {cell_icon} | {cell_note} |")
+
         totals["PASS"] += t_pass
+        totals["WAIVED"] += t_waived
         totals["WARN"] += t_warn
         totals["FAIL"] += t_fail
+        serialized_reports.append({"task": task, "files": files, "results": norm_results})
+
+        count_bits = [f"✅ **{t_pass} pass**"]
+        if t_waived:
+            count_bits.append(f"✅ **{t_waived} waived**")
+        count_bits.append(f"⚠️ **{t_warn} warn**")
+        count_bits.append(f"❌ **{t_fail} fail**")
 
         sec = [
-            f"#### `{task}`: ✅ **{t_pass} pass** · ⚠️ **{t_warn} warn** · ❌ **{t_fail} fail** (`{model}`)",
+            f"#### `{task}`: " + " · ".join(count_bits) + f" (`{model}`)",
             "",
             "| Criterion | Result | Notes |",
             "|---|---|---|",
-        ]
-        for key, (verdict, reason) in results.items():
-            safe_reason = reason.replace("|", "/").replace("`", "'").replace("@", "(at)")
-            sec.append(f"| `{key}` | {icon_map.get(verdict, '⚠️')} | {safe_reason} |")
-        sec.append("")
-        sec.append(
+            *rows_md,
+            "",
             "<details><summary>Inspected files ("
             + str(len(files))
             + ")</summary>\n\n"
             + ", ".join(f"`{f}`" for f in files)
-            + "\n\n</details>"
-        )
+            + "\n\n</details>",
+        ]
         sections.append("\n".join(sec))
+
+    state_lines: list[str] = []
+    if sha and sha != "local":
+        encoded = encode_review_state({
+            "sha": sha,
+            "model": model,
+            "reports": serialized_reports,
+            "waivers": waivers_map,
+            "appeals": appeals_map,
+        })
+        state_lines.append(f"<!-- wspnest-review-state:{encoded} -->")
+
+    if enforce_mode == "blocking":
+        heading = "### Pre-Trial Task Quality Review"
+        intro = (
+            "Blocking quality gate enabled. Fix any ❌ items, add a rebuttal under `## Known shortcuts & appeals` "
+            "and comment `/review`, or comment `/appeal <criterion_id> <reason>` so a non-author maintainer can "
+            "review and `/waive <criterion_id> <reason>` false positives."
+        )
+    else:
+        heading = "### Pre-Trial Task Quality Review (Advisory)"
+        intro = (
+            "Advisory qualitative check for human reviewers (does not block merging on its own). "
+            "Comment `/review` to re-run, `/appeal <criterion_id> <reason>` to flag a false positive, "
+            "or `/waive <criterion_id> <reason>` (non-author reviewer) to record a commit-scoped exception."
+        )
 
     body = "\n".join([
         COMMENT_MARKER,
-        *( [f"<!-- wspnest-sha:{short_sha} -->"] if short_sha else [] ),
-        "### Pre-Trial Task Quality Review (Advisory)",
+        *([f"<!-- wspnest-sha:{short_sha} -->"] if short_sha else []),
+        *state_lines,
+        heading,
         "",
-        "Advisory qualitative check for human reviewers (does not block merging on its own). "
-        "Mechanical hygiene runs in Static Checks, and live execution/trajectory analysis runs in Harbor Trials. "
-        "Comment `/review` (or `/review opus`) to re-run.",
+        intro,
         "",
         "\n\n".join(sections),
         "",
-        f"<sub>Commit <code>{short_sha}</code>. Updates in place for the same commit; prior commits auto-collapse as outdated.</sub>",
+        f"<sub>Commit <code>{short_sha}</code>. Updates in place for the same commit; new pushes reset waivers and collapse older reviews as outdated.</sub>",
         "",
     ])
     return body, totals
 
 
-def upsert_sticky_comment(pr_number: int, sha: str, body: str) -> None:
-    """Update comment in place for the same commit and collapse older commits as OUTDATED."""
+def _minimize_comment(node_id: str) -> None:
+    try:
+        gh_graphql(
+            "mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { minimizedComment { isMinimized } } }",
+            {"id": node_id},
+        )
+    except Exception:
+        pass
+
+
+def upsert_sticky_comment(
+    pr_number: int,
+    sha: str,
+    body: str,
+    *,
+    comments: list[dict[str, Any]] | None = None,
+) -> None:
+    """Update bot comment in place for the same commit and collapse older bot commits as OUTDATED."""
     short_sha = sha[:7]
     sha_tag = f"<!-- wspnest-sha:{short_sha} -->" if short_sha else ""
-    comments = gh_pages(f"issues/{pr_number}/comments")
+    all_comments = comments if comments is not None else gh_pages(f"issues/{pr_number}/comments")
 
     existing_id = None
-    for c in comments:
+    for c in all_comments:
+        if not is_bot_comment(c):
+            continue
         cbody = c.get("body") or ""
         if COMMENT_MARKER not in cbody:
             continue
@@ -532,18 +738,47 @@ def upsert_sticky_comment(pr_number: int, sha: str, body: str) -> None:
             continue
         node_id = c.get("node_id")
         if node_id:
-            try:
-                gh_graphql(
-                    "mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { minimizedComment { isMinimized } } }",
-                    {"id": node_id},
-                )
-            except Exception:
-                pass
+            _minimize_comment(node_id)
 
     if existing_id is not None:
         gh_api(f"issues/comments/{existing_id}", payload={"body": body}, method="PATCH")
     else:
         gh_api(f"issues/{pr_number}/comments", payload={"body": body}, method="POST")
+
+
+def post_appeal_ping(
+    pr_number: int,
+    sha: str,
+    task: str,
+    criterion: str,
+    actor: str,
+    reason: str,
+    reviewers: set[str],
+    *,
+    comments: list[dict[str, Any]] | None = None,
+) -> None:
+    """Post one concise notification comment pinging non-author reviewers (collapsing older pings for the same item)."""
+    short_sha = sha[:7]
+    ping_marker = f"<!-- wspnest-appeal-ping:{short_sha}:{task}:{criterion} -->"
+    all_comments = comments if comments is not None else gh_pages(f"issues/{pr_number}/comments")
+    for c in all_comments:
+        if not is_bot_comment(c):
+            continue
+        cbody = c.get("body") or ""
+        if ping_marker in cbody and c.get("node_id"):
+            _minimize_comment(c["node_id"])
+
+    targets = sorted(r for r in reviewers if r != actor.lower())
+    mention_line = " ".join(f"@{r}" for r in targets) if targets else "Maintainers"
+    safe_reason = sanitize_cell_text(reason, max_len=300)
+    body = (
+        f"{ping_marker}\n"
+        f"{mention_line}: Appeal requested by `{actor}` on `{task}` / `{criterion}` (commit `{short_sha}`):\n"
+        f"> {safe_reason}\n\n"
+        f"Reply `/waive {criterion} <reason>` (non-author reviewer) to grant a commit-scoped exception, "
+        f"or leave feedback for the author."
+    )
+    gh_api(f"issues/{pr_number}/comments", payload={"body": body}, method="POST")
 
 
 def post_status(sha: str, state: str, description: str) -> None:
@@ -629,10 +864,136 @@ def run_local_review(
     return 0
 
 
+def _resolve_target_task(requested: str | None, task_ids: list[str]) -> tuple[str | None, str | None]:
+    if requested:
+        if requested in task_ids:
+            return requested, None
+        return None, f"Task `{requested}` is not among changed tasks ({', '.join(f'`{t}`' for t in task_ids)})."
+    if len(task_ids) == 1:
+        return task_ids[0], None
+    return None, (
+        "This PR modifies multiple tasks; specify `task=<id>` "
+        f"(one of {', '.join(f'`{t}`' for t in task_ids)})."
+    )
+
+
+def handle_appeal_or_waiver(
+    cmd: str,
+    cmd_args: dict[str, Any],
+    *,
+    pr_number: int,
+    pr: dict[str, Any],
+    sha: str,
+    task_ids: list[str],
+    actor: str,
+    reviewers: set[str],
+    rubric: dict[str, dict[str, str]],
+    enforce_mode: str,
+) -> int:
+    """Handle `/appeal`, `/waive`, and `/unwaive` with zero LLM API calls."""
+    pr_author = str((pr.get("user") or {}).get("login", "")).lower()
+    is_reviewer = bool(reviewers and actor in reviewers)
+    is_author = actor == pr_author
+
+    if cmd == "appeal":
+        if not (is_author or is_reviewer):
+            print(f"Ignoring /appeal from @{actor} (not PR author or listed reviewer).")
+            return 0
+    else:
+        if not is_reviewer:
+            print(f"Ignoring /{cmd} from @{actor} (not a listed reviewer in .github/reviewers.yml).")
+            return 0
+        if is_author:
+            gh_api(
+                f"issues/{pr_number}/comments",
+                payload={"body": f"Cannot run `/{cmd}` on your own PR; a non-author reviewer from `.github/reviewers.yml` is required."},
+                method="POST",
+            )
+            return 0
+
+    criterion = str(cmd_args.get("criterion") or "").strip()
+    reason = str(cmd_args.get("reason") or "").strip()
+    if criterion not in rubric:
+        valid = ", ".join(f"`{k}`" for k in rubric)
+        gh_api(
+            f"issues/{pr_number}/comments",
+            payload={"body": f"Unknown criterion `{criterion or '(missing)'}` for `/{cmd}`. Valid IDs: {valid}."},
+            method="POST",
+        )
+        return 0
+    if cmd in ("appeal", "waive") and not reason:
+        gh_api(
+            f"issues/{pr_number}/comments",
+            payload={"body": f"Please include a short justification: `/{cmd} {criterion} <reason>`."},
+            method="POST",
+        )
+        return 0
+
+    target_task, err = _resolve_target_task(cmd_args.get("task"), task_ids)
+    if err or not target_task:
+        gh_api(f"issues/{pr_number}/comments", payload={"body": err}, method="POST")
+        return 0
+
+    comments = gh_pages(f"issues/{pr_number}/comments")
+    cached = load_cached_review_state(comments, sha)
+    item_key = f"{target_task}:{criterion}"
+
+    if cmd == "appeal":
+        if cached is not None:
+            appeals = dict(cached.get("appeals") or {})
+            waivers = dict(cached.get("waivers") or {})
+            appeals[item_key] = {"by": actor, "reason": reason[:300]}
+            body, _ = render_review_comment(
+                cached["reports"],
+                sha=sha,
+                model=str(cached.get("model") or DEFAULT_JUDGE_MODEL),
+                waivers=waivers,
+                appeals=appeals,
+                enforce_mode=enforce_mode,
+            )
+            upsert_sticky_comment(pr_number, sha, body, comments=comments)
+        post_appeal_ping(pr_number, sha, target_task, criterion, actor, reason, reviewers, comments=comments)
+        print(f"Recorded appeal by @{actor} on {item_key} (commit {sha[:7]}).")
+        return 0
+
+    if cached is None:
+        gh_api(
+            f"issues/{pr_number}/comments",
+            payload={"body": f"No Pre-Trial Quality review found for commit `{sha[:7]}`. Run `/review` first, then `/{cmd}`."},
+            method="POST",
+        )
+        return 0
+
+    waivers = dict(cached.get("waivers") or {})
+    appeals = dict(cached.get("appeals") or {})
+    if cmd == "waive":
+        waivers[item_key] = {"by": actor, "reason": reason[:300]}
+        appeals.pop(item_key, None)
+    else:
+        waivers.pop(item_key, None)
+
+    body, totals = render_review_comment(
+        cached["reports"],
+        sha=sha,
+        model=str(cached.get("model") or DEFAULT_JUDGE_MODEL),
+        waivers=waivers,
+        appeals=appeals,
+        enforce_mode=enforce_mode,
+    )
+    upsert_sticky_comment(pr_number, sha, body, comments=comments)
+    state, desc = compute_status(totals, enforce_mode)
+    try:
+        post_status(sha, state, desc)
+    except HTTPError as exc:
+        print(f"Warning: could not set commit status ({exc.code}); PR comment updated.")
+    print(f"Applied /{cmd} by @{actor} on {item_key} -> {state}: {desc}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     cli_args = sys.argv[1:] if argv is None else argv
     if cli_args and cli_args[0] == "--local":
-        ap = argparse.ArgumentParser(description="Run WSPNest advisory pre-trial quality review locally.")
+        ap = argparse.ArgumentParser(description="Run WSPNest pre-trial quality review locally.")
         ap.add_argument("--local", required=True, metavar="TASK_ID", help="Task ID under tasks/")
         ap.add_argument("--model", default=None, help="Anthropic model alias or ID (default: sonnet)")
         ap.add_argument("--pr-body", type=Path, default=None, help="Optional path to a draft PR description Markdown file")
@@ -646,6 +1007,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     event = json.loads(Path(ENV["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+    enforce_mode = get_enforcement_mode()
+    cmd: str | None = None
+    cmd_args: dict[str, Any] = {}
     model_override: str | None = None
     dry_run = False
     allow_draft = False
@@ -661,12 +1025,14 @@ def main(argv: list[str] | None = None) -> int:
         issue = event.get("issue") or {}
         if "pull_request" not in issue:
             return 0
-        matched, model_override = parse_review_command((event.get("comment") or {}).get("body", ""))
-        if not matched:
+        cmd, cmd_args = parse_quality_command((event.get("comment") or {}).get("body", ""))
+        if not cmd:
             return 0
         comment_actor = str(((event.get("comment") or {}).get("user") or {}).get("login", "")).lower()
         pr_number = int(issue["number"])
         allow_draft = True
+        if cmd == "review":
+            model_override = cmd_args.get("model")
     else:
         pr_payload = event.get("pull_request") or {}
         pr_number = int(pr_payload["number"])
@@ -677,8 +1043,31 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Skipping PR #{pr_number}: closed or non-default base branch.")
         return 0
 
+    sha = pr["head"]["sha"]
+    reviewers = load_reviewers()
+
+    # Fast path for /appeal, /waive, /unwaive (zero Anthropic calls, works even without API key).
+    if cmd in ("appeal", "waive", "unwaive") and comment_actor is not None:
+        changed_files = gh_pages(f"pulls/{pr_number}/files")
+        task_ids = detect_changed_tasks(changed_files)
+        if not task_ids:
+            print(f"PR #{pr_number} does not modify any task under tasks/; ignoring /{cmd}.")
+            return 0
+        rubric = load_rubric(PRE_TRIAL_RUBRIC)
+        return handle_appeal_or_waiver(
+            cmd,
+            cmd_args,
+            pr_number=pr_number,
+            pr=pr,
+            sha=sha,
+            task_ids=task_ids,
+            actor=comment_actor,
+            reviewers=reviewers,
+            rubric=rubric,
+            enforce_mode=enforce_mode,
+        )
+
     if comment_actor is not None:
-        reviewers = load_reviewers()
         pr_author = str((pr.get("user") or {}).get("login", "")).lower()
         base_repo = str(((pr.get("base") or {}).get("repo") or {}).get("full_name", "")).lower()
         head_repo = str(((pr.get("head") or {}).get("repo") or {}).get("full_name", "")).lower()
@@ -696,7 +1085,19 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Skipping draft PR #{pr_number} until marked ready for review (or triggered via /review).")
         return 0
 
-    sha = pr["head"]["sha"]
+    # On synchronize pushes, skip re-running Anthropic if the new commit did not touch tasks/.
+    if event_name == "pull_request_target" and event.get("action") == "synchronize":
+        before = event.get("before")
+        after = event.get("after")
+        if before and after and before != after:
+            try:
+                cmp = gh_api(f"compare/{before}...{after}")
+                if not detect_changed_tasks(cmp.get("files") or []):
+                    print(f"Skipping synchronize on PR #{pr_number}: push {before[:7]}..{after[:7]} did not touch tasks/.")
+                    return 0
+            except Exception:
+                pass
+
     changed_files = gh_pages(f"pulls/{pr_number}/files")
     task_ids = detect_changed_tasks(changed_files)
     if not task_ids:
@@ -704,7 +1105,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if not ENV.get("ANTHROPIC_API_KEY"):
-        print("ANTHROPIC_API_KEY is not configured; skipping advisory pre-trial review.")
+        print("ANTHROPIC_API_KEY is not configured; skipping pre-trial review.")
         return 0
 
     rubric = load_rubric(PRE_TRIAL_RUBRIC)
@@ -720,20 +1121,49 @@ def main(argv: list[str] | None = None) -> int:
         print(f"PR #{pr_number} head moved past {sha[:7]} during review; skipping stale post.")
         return 0
 
-    comment_md, totals = render_review_comment(reports, sha=sha, model=model)
+    # Preserve same-commit waivers/appeals if re-running /review on an unchanged SHA (dropping any that now PASS).
+    existing_comments: list[dict[str, Any]] | None = None
+    waivers: dict[str, dict[str, str]] = {}
+    appeals: dict[str, dict[str, str]] = {}
+    if not dry_run:
+        existing_comments = gh_pages(f"issues/{pr_number}/comments")
+        prev = load_cached_review_state(existing_comments, sha)
+        if prev is not None:
+            fresh_verdicts = {
+                f"{rep['task']}:{k}": v[0]
+                for rep in reports
+                for k, v in rep["results"].items()
+            }
+            waivers = {
+                k: v for k, v in (prev.get("waivers") or {}).items()
+                if fresh_verdicts.get(k) != "PASS"
+            }
+            appeals = {
+                k: v for k, v in (prev.get("appeals") or {}).items()
+                if fresh_verdicts.get(k) != "PASS" and k not in waivers
+            }
+
+    comment_md, totals = render_review_comment(
+        reports,
+        sha=sha,
+        model=model,
+        waivers=waivers,
+        appeals=appeals,
+        enforce_mode=enforce_mode,
+    )
     write_step_summary(comment_md)
 
     if dry_run:
         print(f"Dry run complete for PR #{pr_number}: {totals}")
         return 0
 
-    upsert_sticky_comment(pr_number, sha, comment_md)
-    desc = f"{totals['PASS']} pass, {totals['WARN']} warn, {totals['FAIL']} fail (advisory)"
+    upsert_sticky_comment(pr_number, sha, comment_md, comments=existing_comments)
+    state, desc = compute_status(totals, enforce_mode)
     try:
-        post_status(sha, "success", desc)
+        post_status(sha, state, desc)
     except HTTPError as exc:
         print(f"Warning: could not set commit status ({exc.code}); PR comment posted.")
-    print(f"Posted advisory pre-trial review for PR #{pr_number}: {desc}")
+    print(f"Posted pre-trial review for PR #{pr_number} ({state}): {desc}")
     return 0
 
 

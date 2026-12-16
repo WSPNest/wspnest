@@ -31,7 +31,7 @@ permissions: {}
 
 jobs:
   review:
-    name: Pre-Trial Quality Review (Advisory)
+    name: Pre-Trial Quality Review
     if: >-
       github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch' ||
@@ -40,7 +40,10 @@ jobs:
        github.event.pull_request.draft == false) ||
       (github.event_name == 'issue_comment' &&
        github.event.issue.pull_request &&
-       startsWith(github.event.comment.body, '/review'))
+       (startsWith(github.event.comment.body, '/review') ||
+        startsWith(github.event.comment.body, '/appeal') ||
+        startsWith(github.event.comment.body, '/waive') ||
+        startsWith(github.event.comment.body, '/unwaive')))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -63,4 +66,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           JUDGE_MODEL: ${{ vars.WSPNEST_JUDGE_MODEL || 'claude-sonnet-5-5' }}
+          QUALITY_ENFORCE: ${{ vars.WSPNEST_QUALITY_ENFORCE || 'advisory' }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

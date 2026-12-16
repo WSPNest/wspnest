@@ -239,7 +239,11 @@ def test_workflow_yaml_parses():
     tpl = ROOT / ".github" / "pull_request_template.md"
     assert tpl.is_file()
     tpl_text = tpl.read_text(encoding="utf-8")
-    assert "## Summary" in tpl_text and "## Source of inspiration" in tpl_text and "## Scores" in tpl_text
+    assert "## Summary" in tpl_text
+    assert "## Task design & source of inspiration" in tpl_text
+    assert "## Reward & side-effect design" in tpl_text
+    assert "## Scores & validation" in tpl_text
+    assert "## Known shortcuts & appeals" in tpl_text
     assert "## Verification" not in tpl_text and "## Checklist" not in tpl_text
 
 
@@ -254,13 +258,14 @@ def test_pr_description_check():
     )
     assert good_non_task.passed
 
-    # Task PR missing Source of Inspiration and Scores fails
+    # Task PR missing Task Design/Inspiration, Reward, and Scores fails
     missing_task_sections = sc.check_pr_description(
         "## Summary\nAdd a new write task for testing neural weight surgery.\n",
         is_task_pr=True,
     )
     assert not missing_task_sections.passed
     assert any("Source of Inspiration" in d for d in missing_task_sections.details)
+    assert any("Reward" in d for d in missing_task_sections.details)
     assert any("Scores" in d for d in missing_task_sections.details)
     assert any("Markdown score table" in d for d in missing_task_sections.details)
 
@@ -270,18 +275,31 @@ def test_pr_description_check():
     assert not res_blank.passed
     assert any("at least 2 numeric" in d for d in res_blank.details)
 
-    # Task PR with custom table columns and "N/A" Source of Inspiration passes cleanly
+    # Task PR with full new template headings, N/A inspiration, custom table columns, and optional appeals passes
     good_task = sc.check_pr_description(
         "## Summary\nAdd demo task.\n\n"
-        "## Source of Inspiration\nN/A\n\n"
-        "## Scores\n"
+        "## Task design & source of inspiration\nN/A (original synthetic task).\n\n"
+        "## Reward & side-effect design\nBounded accuracy with Eq. 1 normalization and retention m.\n\n"
+        "## Scores & validation\n"
         "| Baseline | Acc | Side-Effect |\n"
         "|---|---:|---:|\n"
         "| No-Op | 0.000 | 1.000 |\n"
-        "| Ridge classical | 0.206 | 1.000 |\n",
+        "| Ridge classical | 0.206 | 1.000 |\n\n"
+        "## Known shortcuts & appeals\nNo appeals.\n",
         is_task_pr=True,
     )
     assert good_task.passed, good_task.details
+
+    # Legacy shorter headings also remain accepted
+    good_legacy = sc.check_pr_description(
+        "## Summary\nAdd task.\n\n"
+        "## Source of Inspiration\nN/A\n\n"
+        "## Reward\nAccuracy.\n\n"
+        "## Scores\n"
+        "| Run | Score |\n|---|---:|\n| No-Op | 0.00 |\n| Strong | 0.50 |\n",
+        is_task_pr=True,
+    )
+    assert good_legacy.passed, good_legacy.details
 
 
 def test_unbounded_open_ended_task_passes_reward_contract(tmp_path: Path):

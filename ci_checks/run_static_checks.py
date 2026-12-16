@@ -606,7 +606,7 @@ def _count_scored_markdown_table_rows(text: str) -> int:
 
 
 def check_pr_description(body: str, *, is_task_pr: bool = False) -> CheckResult:
-    """Verify PR descriptions: Summary on all PRs; Source of Inspiration + populated score table on task PRs only."""
+    """Verify PR descriptions: Summary on all PRs; task design, reward, and score table on task PRs only."""
     cleaned = _HTML_COMMENT_RE.sub("", body or "").strip()
     if not cleaned:
         return CheckResult(
@@ -622,14 +622,50 @@ def check_pr_description(body: str, *, is_task_pr: bool = False) -> CheckResult:
     if is_task_pr:
         if not any(
             h in lower
-            for h in ("## source of inspiration", "## inspiration", "## motivation", "### source of inspiration", "### inspiration")
+            for h in (
+                "## task design",
+                "## source of inspiration",
+                "## inspiration",
+                "## motivation",
+                "### task design",
+                "### source of inspiration",
+                "### inspiration",
+            )
         ):
-            errors.append("Task PR is missing a Source of Inspiration section heading (e.g. `## Source of Inspiration`).")
+            errors.append(
+                "Task PR is missing a Task Design / Source of Inspiration section heading "
+                "(e.g. `## Task design & source of inspiration`)."
+            )
         if not any(
             h in lower
-            for h in ("## score", "## measurements", "## baselines", "## results", "### score", "### measurements", "### baselines")
+            for h in (
+                "## reward",
+                "## scoring",
+                "## metric",
+                "### reward",
+                "### scoring",
+                "### metric",
+            )
         ):
-            errors.append("Task PR is missing a Scores section heading (e.g. `## Scores`).")
+            errors.append(
+                "Task PR is missing a Reward & Side-Effect Design section heading "
+                "(e.g. `## Reward & side-effect design`)."
+            )
+        if not any(
+            h in lower
+            for h in (
+                "## score",
+                "## validation",
+                "## measurements",
+                "## baselines",
+                "## results",
+                "### score",
+                "### validation",
+                "### measurements",
+                "### baselines",
+            )
+        ):
+            errors.append("Task PR is missing a Scores & Validation section heading (e.g. `## Scores & validation`).")
         scored_rows = _count_scored_markdown_table_rows(cleaned)
         if scored_rows < 2:
             errors.append(

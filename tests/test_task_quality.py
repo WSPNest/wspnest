@@ -41,6 +41,10 @@ class TaskQualityTests(unittest.TestCase):
         self.assertIn("workflow_dispatch", wf[True])
         self.assertIn("schedule", wf[True])
         self.assertIn("github.event.pull_request.draft == false", text)
+        self.assertIn("startsWith(github.event.comment.body, '/appeal')", text)
+        self.assertIn("startsWith(github.event.comment.body, '/waive')", text)
+        self.assertIn("startsWith(github.event.comment.body, '/unwaive')", text)
+        self.assertIn("WSPNEST_QUALITY_ENFORCE", text)
         self.assertIn("ref: ${{ github.event.repository.default_branch }}", text)
         self.assertNotIn("github.event.pull_request.head", text)
         self.assertFalse((ROOT / ".github" / "workflows" / "rubric-pilot.yml").exists())
@@ -99,11 +103,15 @@ class TaskQualityTests(unittest.TestCase):
             },
         }]
         md, totals = tq.render_review_comment(reports, sha="abcdef1234567", model="claude-sonnet-5-5")
-        self.assertEqual(totals, {"PASS": 1, "WARN": 1, "FAIL": 1})
+        self.assertEqual(totals, {"PASS": 1, "WAIVED": 0, "WARN": 1, "FAIL": 1})
         self.assertIn(tq.COMMENT_MARKER, md)
         self.assertIn("<!-- wspnest-sha:abcdef1 -->", md)
         self.assertIn("(Advisory)", md)
         self.assertIn("(at)author / 'score'", md)
+        # Bot-embedded state decodes cleanly for matching SHA and rejects mismatched SHA.
+        state = tq.decode_review_state(md, "abcdef1234567")
+        self.assertIsNotNone(state)
+        self.assertIsNone(tq.decode_review_state(md, "9999999abcdef"))
 
     def test_main_skips_draft_pr_without_calling_judge(self):
         event = {
@@ -129,9 +137,11 @@ class TaskQualityTests(unittest.TestCase):
             tmp.unlink(missing_ok=True)
 
     def test_upsert_sticky_comment_updates_same_sha_and_minimizes_old(self):
+        bot_user = {"login": "github-actions[bot]"}
         comments = [
-            {"id": 10, "node_id": "NODE_OLD", "body": f"{tq.COMMENT_MARKER}\n<!-- wspnest-sha:1111111 -->\nold"},
-            {"id": 20, "node_id": "NODE_CUR", "body": f"{tq.COMMENT_MARKER}\n<!-- wspnest-sha:2222222 -->\ncur"},
+            {"id": 10, "node_id": "NODE_OLD", "user": bot_user, "body": f"{tq.COMMENT_MARKER}\n<!-- wspnest-sha:1111111 -->\nold"},
+            {"id": 15, "node_id": "NODE_SPOOF", "user": {"login": "randomuser"}, "body": f"{tq.COMMENT_MARKER}\n<!-- wspnest-sha:2222222 -->\nspoof"},
+            {"id": 20, "node_id": "NODE_CUR", "user": bot_user, "body": f"{tq.COMMENT_MARKER}\n<!-- wspnest-sha:2222222 -->\ncur"},
         ]
         with mock.patch.object(tq, "gh_pages", return_value=comments), \
              mock.patch.object(tq, "gh_graphql") as m_gql, \
@@ -197,7 +207,7 @@ class TaskQualityTests(unittest.TestCase):
             }, clear=False), \
             mock.patch.object(tq, "load_reviewers", return_value={"atharva-naik"}), \
             mock.patch.object(tq, "gh_api", return_value=pr_data), \
-            mock.patch.object(tq, "gh_pages", return_value=[{"filename": "tasks/demo/task.yaml"}]), \
+            mock.patch.object(tq, "gh_pages", side_effect=[[{"filename": "tasks/demo/task.yaml"}], []]), \
             mock.patch.object(tq, "build_snapshot", return_value={"task": "demo", "files": ["task.yaml"], "evidence": "ev"}), \
             mock.patch.object(tq, "call_judge", return_value={"wsp_scope": ("PASS", "ok")}) as m_judge, \
             mock.patch.object(tq, "upsert_sticky_comment") as m_post, \
@@ -223,6 +233,142 @@ class TaskQualityTests(unittest.TestCase):
                 rc = tq.main()
                 self.assertEqual(rc, 0)
                 m_judge_fork.assert_not_called()
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def test_parse_appeal_waive_unwaive_and_url_defanging(self):
+        self.assertEqual(
+            tq.parse_quality_command("/appeal baselines_and_headroom No literature baseline exists."),
+            ("appeal", {"task": None, "criterion": "baselines_and_headroom", "reason": "No literature baseline exists."}),
+        )
+        self.assertEqual(
+            tq.parse_quality_command("/waive task=my-task prompt_hygiene False positive on path requirement"),
+            ("waive", {"task": "my-task", "criterion": "prompt_hygiene", "reason": "False positive on path requirement"}),
+        )
+        self.assertEqual(
+            tq.parse_quality_command("/waive prompt_hygiene task=my-task Confirmed task-shaped constraint"),
+            ("waive", {"task": "my-task", "criterion": "prompt_hygiene", "reason": "Confirmed task-shaped constraint"}),
+        )
+        self.assertEqual(
+            tq.parse_quality_command("/unwaive prompt_hygiene"),
+            ("unwaive", {"task": None, "criterion": "prompt_hygiene", "reason": ""}),
+        )
+        self.assertIn("https[:]//evil.example/x", tq.sanitize_cell_text("Click https://evil.example/x now"))
+
+    def test_appeal_waive_unwaive_end_to_end_and_blocking_toggle(self):
+        sha = "abcdef1234567890"
+        rubric = tq.load_rubric(tq.PRE_TRIAL_RUBRIC)
+        reports = [{
+            "task": "demo-task",
+            "files": ["task.yaml", "verifier/score.py"],
+            "results": {
+                "wsp_scope": ("PASS", "Solid weight-space task."),
+                "baselines_and_headroom": ("FAIL", "Missing classical literature baseline."),
+            },
+        }]
+        initial_md, init_totals = tq.render_review_comment(
+            reports, sha=sha, model="claude-sonnet-5-5", enforce_mode="blocking"
+        )
+        self.assertEqual(tq.compute_status(init_totals, "blocking")[0], "failure")
+        self.assertEqual(tq.compute_status(init_totals, "advisory")[0], "success")
+
+        # Anti-spoofing: a non-bot user comment with forged state must be ignored.
+        spoof_only = [{"id": 1, "user": {"login": "attacker"}, "body": initial_md}]
+        self.assertIsNone(tq.load_cached_review_state(spoof_only, sha))
+
+        bot_comments = [{"id": 50, "node_id": "N50", "user": {"login": "github-actions[bot]"}, "body": initial_md}]
+        pr = {"number": 77, "state": "open", "user": {"login": "taskauthor"}, "head": {"sha": sha}}
+        reviewers = {"atharva-naik", "vgtomahawk", "taskauthor"}
+
+        # 1. Author can /appeal (even without API key): updates sticky table + pings non-author reviewers, zero LLM calls.
+        with mock.patch.object(tq, "gh_pages", return_value=bot_comments), \
+             mock.patch.object(tq, "gh_api") as m_api, \
+             mock.patch.object(tq, "call_judge") as m_judge:
+            rc = tq.handle_appeal_or_waiver(
+                "appeal",
+                {"task": None, "criterion": "baselines_and_headroom", "reason": "Novel setting; heuristic control is strongest known."},
+                pr_number=77, pr=pr, sha=sha, task_ids=["demo-task"],
+                actor="taskauthor", reviewers=reviewers, rubric=rubric, enforce_mode="blocking",
+            )
+            self.assertEqual(rc, 0)
+            m_judge.assert_not_called()
+            # One PATCH to update sticky table with appeal marker + one POST to ping non-author reviewers
+            self.assertEqual(m_api.call_count, 2)
+            patched_body = m_api.call_args_list[0].kwargs["payload"]["body"]
+            ping_body = m_api.call_args_list[1].kwargs["payload"]["body"]
+            self.assertIn("⚖️", patched_body)
+            self.assertIn("@atharva-naik", ping_body)
+            self.assertIn("@vgtomahawk", ping_body)
+            self.assertNotIn("@taskauthor", ping_body)
+
+        # 2. Author CANNOT self-waive even if listed in reviewers.yml.
+        with mock.patch.object(tq, "gh_api") as m_self:
+            tq.handle_appeal_or_waiver(
+                "waive",
+                {"task": None, "criterion": "baselines_and_headroom", "reason": "self approve"},
+                pr_number=77, pr=pr, sha=sha, task_ids=["demo-task"],
+                actor="taskauthor", reviewers=reviewers, rubric=rubric, enforce_mode="blocking",
+            )
+            self.assertIn("non-author reviewer", m_self.call_args.kwargs["payload"]["body"])
+
+        # 3. Non-author reviewer /waive flips blocking status from failure -> success with zero LLM calls!
+        with mock.patch.object(tq, "gh_pages", return_value=bot_comments), \
+             mock.patch.object(tq, "gh_api") as m_waive_api, \
+             mock.patch.object(tq, "post_status") as m_status, \
+             mock.patch.object(tq, "call_judge") as m_judge:
+            tq.handle_appeal_or_waiver(
+                "waive",
+                {"task": None, "criterion": "baselines_and_headroom", "reason": "Heuristic control verified fair."},
+                pr_number=77, pr=pr, sha=sha, task_ids=["demo-task"],
+                actor="atharva-naik", reviewers=reviewers, rubric=rubric, enforce_mode="blocking",
+            )
+            m_judge.assert_not_called()
+            waived_body = m_waive_api.call_args.kwargs["payload"]["body"]
+            self.assertIn("✅ Waived", waived_body)
+            self.assertIn("Waived by `atharva-naik`", waived_body)
+            m_status.assert_called_once()
+            self.assertEqual(m_status.call_args[0][1], "success")
+
+        # 4. Non-author reviewer /unwaive immediately restores failure in blocking mode!
+        waived_comments = [{"id": 50, "node_id": "N50", "user": {"login": "github-actions[bot]"}, "body": waived_body}]
+        with mock.patch.object(tq, "gh_pages", return_value=waived_comments), \
+             mock.patch.object(tq, "gh_api") as m_unwaive_api, \
+             mock.patch.object(tq, "post_status") as m_status2:
+            tq.handle_appeal_or_waiver(
+                "unwaive",
+                {"task": None, "criterion": "baselines_and_headroom", "reason": ""},
+                pr_number=77, pr=pr, sha=sha, task_ids=["demo-task"],
+                actor="vgtomahawk", reviewers=reviewers, rubric=rubric, enforce_mode="blocking",
+            )
+            restored_body = m_unwaive_api.call_args.kwargs["payload"]["body"]
+            self.assertNotIn("✅ Waived", restored_body)
+            m_status2.assert_called_once()
+            self.assertEqual(m_status2.call_args[0][1], "failure")
+
+    def test_synchronize_skips_when_push_does_not_touch_tasks(self):
+        event = {
+            "action": "synchronize",
+            "before": "1111111",
+            "after": "2222222",
+            "pull_request": {"number": 88},
+            "repository": {"default_branch": "main"},
+        }
+        pr_data = {"number": 88, "state": "open", "draft": False, "base": {"ref": "main"}, "head": {"sha": "2222222"}}
+        tmp = ROOT / ".tmp_test_sync_event.json"
+        tmp.write_text(json.dumps(event), encoding="utf-8")
+        try:
+            with mock.patch.dict(tq.ENV, {
+                "GITHUB_EVENT_NAME": "pull_request_target",
+                "GITHUB_EVENT_PATH": str(tmp),
+                "GITHUB_REPOSITORY": "WSPNest/wspnest",
+                "GH_TOKEN": "tok",
+                "ANTHROPIC_API_KEY": "key",
+            }, clear=False), \
+            mock.patch.object(tq, "gh_api", side_effect=[pr_data, {"files": [{"filename": "README.md"}]}]), \
+            mock.patch.object(tq, "call_judge") as m_judge:
+                rc = tq.main()
+                self.assertEqual(rc, 0)
+                m_judge.assert_not_called()
         finally:
             tmp.unlink(missing_ok=True)
 
