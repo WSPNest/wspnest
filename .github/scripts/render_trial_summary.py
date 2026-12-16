@@ -386,7 +386,7 @@ def render_markdown(
         default_marker = "<!-- wspnest-harbor-trials -->"
     elif mode == "cheat":
         heading = f"### Exploit Trial Results (`{task_id}`)"
-        default_marker = "<!-- wspnest-harbor-trials -->"
+        default_marker = "<!-- wspnest-harbor-cheat -->"
     else:
         heading = f"### Agent Trial Results (`{task_id}`)"
         default_marker = "<!-- wspnest-harbor-trials -->"

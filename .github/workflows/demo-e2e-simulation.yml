@@ -183,8 +183,9 @@ jobs:
               issue_number: context.issue.number,
               per_page: 100,
             });
+            const isBot = (c) => (c.user && String(c.user.login || '').toLowerCase() === 'github-actions[bot]');
             for (const c of comments) {
-              if (!c.body || (!c.body.includes(marker) && !c.body.includes('<!-- wspnest-demo-phase1-judge -->'))) continue;
+              if (!isBot(c) || !c.body || (!c.body.includes(marker) && !c.body.includes('<!-- wspnest-demo-phase1-judge -->'))) continue;
               if (shaTag && c.body.includes(marker) && c.body.includes(shaTag)) continue;
               try {
                 await github.graphql(
@@ -194,8 +195,8 @@ jobs:
               } catch (_) {}
             }
             const existing = shaTag
-              ? comments.find(c => c.body && c.body.includes(marker) && c.body.includes(shaTag))
-              : comments.find(c => c.body && c.body.includes(marker));
+              ? comments.find(c => isBot(c) && c.body && c.body.includes(marker) && c.body.includes(shaTag))
+              : comments.find(c => isBot(c) && c.body && c.body.includes(marker));
             if (existing) {
               await github.rest.issues.updateComment({ owner: context.repo.owner, repo: context.repo.repo, comment_id: existing.id, body });
             } else {
@@ -317,6 +318,7 @@ jobs:
             const shortSha = (process.env.HEAD_SHA || '').slice(0, 7);
             const shaTag = shortSha ? `<!-- wspnest-sha:${shortSha} -->` : '';
 
+            const isBot = (c) => (c.user && String(c.user.login || '').toLowerCase() === 'github-actions[bot]');
             async function upsertSticky(marker, body) {
               const { data: comments } = await github.rest.issues.listComments({
                 owner: context.repo.owner,
@@ -325,7 +327,7 @@ jobs:
                 per_page: 100,
               });
               for (const c of comments) {
-                if (!c.body || !c.body.includes(marker)) continue;
+                if (!isBot(c) || !c.body || !c.body.includes(marker)) continue;
                 if (shaTag && c.body.includes(shaTag)) continue;
                 try {
                   await github.graphql(
@@ -335,8 +337,8 @@ jobs:
                 } catch (_) {}
               }
               const existing = shaTag
-                ? comments.find(c => c.body && c.body.includes(marker) && c.body.includes(shaTag))
-                : comments.find(c => c.body && c.body.includes(marker));
+                ? comments.find(c => isBot(c) && c.body && c.body.includes(marker) && c.body.includes(shaTag))
+                : comments.find(c => isBot(c) && c.body && c.body.includes(marker));
               if (existing) {
                 await github.rest.issues.updateComment({ owner: context.repo.owner, repo: context.repo.repo, comment_id: existing.id, body });
               } else {

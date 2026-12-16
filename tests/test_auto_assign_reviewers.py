@@ -18,7 +18,7 @@ def test_reviewers_config_valid():
 def test_review_approval_gate_workflow_valid():
     wf = yaml.safe_load((ROOT / ".github" / "workflows" / "review-approval-gate.yml").read_text(encoding="utf-8"))
     on_block = wf.get("on") or wf.get(True)
-    assert {"opened", "ready_for_review", "reopened", "synchronize"} <= set(on_block["pull_request_target"]["types"])
+    assert {"opened", "ready_for_review", "reopened", "synchronize"} <= set(on_block["pull_request"]["types"])
     assert {"submitted", "edited", "dismissed"} <= set(on_block["pull_request_review"]["types"])
     job = wf["jobs"]["require-approvals"]
     checkout_step = job["steps"][0]

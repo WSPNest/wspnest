@@ -773,6 +773,7 @@ def post_appeal_ping(
     safe_reason = sanitize_cell_text(reason, max_len=300)
     body = (
         f"{ping_marker}\n"
+        f"<!-- wspnest-sha:{short_sha} -->\n"
         f"{mention_line}: Appeal requested by `{actor}` on `{task}` / `{criterion}` (commit `{short_sha}`):\n"
         f"> {safe_reason}\n\n"
         f"Reply `/waive {criterion} <reason>` (non-author reviewer) to grant a commit-scoped exception, "

@@ -1,7 +1,7 @@
 name: Review Approval Gate
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, ready_for_review, reopened, synchronize, converted_to_draft]
   pull_request_review:
     types: [submitted, edited, dismissed]

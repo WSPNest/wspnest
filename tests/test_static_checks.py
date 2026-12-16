@@ -198,7 +198,7 @@ def test_internet_allowlist_and_ast_pickle_hygiene_checks(tmp_path: Path):
     assert not res_bad.passed
     joined = "\n".join(res_bad.details)
     assert "allow_internet must be boolean" in joined
-    assert "must not include benchmark repos" in joined
+    assert "must not include high-risk code/hub/search domains" in joined
     assert "unsafe pickle artifact" in joined
     assert "pickle.load" in joined
 
@@ -234,8 +234,25 @@ def test_host_path_secret_and_blob_checks(tmp_path: Path):
 
 def test_workflow_yaml_parses():
     wf = ROOT / ".github" / "workflows" / "static-checks.yml"
-    parsed = yaml.safe_load(wf.read_text(encoding="utf-8"))
+    wf_text = wf.read_text(encoding="utf-8")
+    parsed = yaml.safe_load(wf_text)
     assert "jobs" in parsed and "static-checks" in parsed["jobs"]
+    assert "github-actions[bot]" in wf_text
+    assert "requirements.txt" not in wf_text
+
+    al_path = ROOT / ".github" / "internet-allowlist.yml"
+    assert al_path.is_file()
+    al = yaml.safe_load(al_path.read_text(encoding="utf-8"))
+    assert al["default_agent_internet"] is False
+    assert al["verifier_internet"] is False
+    allow_domains = [d for group in al["allowlist"].values() for d in group]
+    deny_domains = [d for group in al["denylist"].values() for d in group]
+    assert len(allow_domains) == 20
+    for d in allow_domains:
+        assert not sc._FORBIDDEN_ALLOWLIST_RE.search(d), f"Allowlisted domain unexpectedly blocked: {d}"
+    for d in deny_domains:
+        assert sc._FORBIDDEN_ALLOWLIST_RE.search(d), f"Denylisted domain not blocked by static check: {d}"
+
     tpl = ROOT / ".github" / "pull_request_template.md"
     assert tpl.is_file()
     tpl_text = tpl.read_text(encoding="utf-8")
