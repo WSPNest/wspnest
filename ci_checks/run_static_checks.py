@@ -500,8 +500,13 @@ def check_harbor_dir(
 
         if test_sh.is_file():
             sh_txt = test_sh.read_text(encoding="utf-8", errors="replace")
-            if "/logs/verifier" not in sh_txt or "reward.txt" not in sh_txt:
-                errors.append(f"{name}/tests/test.sh: must write /logs/verifier/reward.txt")
+            tests_combined = "\n".join(
+                f.read_text(encoding="utf-8", errors="replace")
+                for f in _iter_files([ep / "tests"])
+                if f.suffix in (".sh", ".py")
+            )
+            if "/logs/verifier" not in tests_combined or "reward.txt" not in tests_combined:
+                errors.append(f"{name}/tests/: verifier scripts must write /logs/verifier/reward.txt")
             for lineno, line in enumerate(sh_txt.splitlines(), start=1):
                 stripped = line.strip()
                 if not stripped or stripped.startswith("#"):

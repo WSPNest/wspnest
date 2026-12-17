@@ -105,6 +105,13 @@ def _http_json(
                 return json.load(resp)
         except HTTPError as exc:
             if exc.code not in _RETRYABLE_HTTP_CODES or attempt >= max_attempts:
+                err_detail = ""
+                try:
+                    err_detail = exc.read().decode("utf-8", errors="replace")[:500].strip()
+                except Exception:
+                    pass
+                if err_detail:
+                    print(f"HTTP {exc.code} from {url}: {err_detail}", file=sys.stderr)
                 raise
             retry_after = exc.headers.get("Retry-After") if exc.headers else None
             delay: float | None = None
@@ -910,15 +917,39 @@ def call_judge(
         "tool_choice": {"type": "tool", "name": "submit_review"},
         "messages": [{"role": "user", "content": evidence}],
     }
-    resp = _http_json(
-        "https://api.anthropic.com/v1/messages",
-        {
-            "x-api-key": ENV["ANTHROPIC_API_KEY"],
-            "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-        },
-        payload=payload,
-    )
+    headers = {
+        "x-api-key": ENV["ANTHROPIC_API_KEY"],
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+    try:
+        resp = _http_json(
+            "https://api.anthropic.com/v1/messages",
+            headers,
+            payload=payload,
+        )
+    except HTTPError as exc:
+        if exc.code != 400:
+            raise
+        # Fallback to plain-JSON Messages API if a model/endpoint rejects forced tool_choice.
+        fallback_payload = {
+            "model": model,
+            "max_tokens": 6000,
+            "system": (
+                system_prompt
+                + '\n\nReturn ONLY a JSON array of objects: {"id": "...", "verdict": "PASS"|"WARN"|"FAIL", '
+                + '"reason": "concise plain-English explanation under 200 chars citing file/symbol", '
+                + '"quote": "exact verbatim single-line substring (>=8 chars) copied from the snapshot for PASS/FAIL, or empty string for WARN"}. '
+                + "No markdown fences, no extra prose, and no @mentions.\n\nCriteria:\n"
+                + json.dumps(list(rubric.values()), indent=2)
+            ),
+            "messages": [{"role": "user", "content": evidence}],
+        }
+        resp = _http_json(
+            "https://api.anthropic.com/v1/messages",
+            headers,
+            payload=fallback_payload,
+        )
     if resp.get("stop_reason") == "max_tokens":
         raise ValueError("Anthropic judge response hit max_tokens before finishing structured review.")
     for block in resp.get("content", []):

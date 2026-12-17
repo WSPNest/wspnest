@@ -106,6 +106,15 @@ def test_harbor_dir_test_and_train_canary_semantics(tmp_path: Path):
     _make_harbor_episode(good_test, "demo-ep01", canary=canary, include_canary=True)
     assert sc.check_harbor_dir(good_test, split="test", canary=canary).passed
 
+    # Delegated verifier (`test.sh` invokes `tests/score.py` which writes `/logs/verifier/reward.txt`)
+    delegated = tmp_path / "delegated_test"
+    ep_del = _make_harbor_episode(delegated, "del-ep01", canary=canary, include_canary=True, include_reward_write=False)
+    (ep_del / "tests" / "test.sh").write_text(f"#!/bin/bash\n# {canary}\npython3 /tests/score.py\n", encoding="utf-8")
+    (ep_del / "tests" / "score.py").write_text(
+        f"# {canary}\nopen('/logs/verifier/reward.txt', 'w').write('1.0')\n", encoding="utf-8"
+    )
+    assert sc.check_harbor_dir(delegated, split="test", canary=canary).passed
+
     bad_test = tmp_path / "bad_test"
     _make_harbor_episode(bad_test, "demo-ep01", canary=canary, include_canary=False)
     res_bad = sc.check_harbor_dir(bad_test, split="test", canary=canary)
