@@ -693,3 +693,137 @@ def test_multi_trial_rollup_headroom_majority_and_network_violation():
         mode="eval",
     )
     assert r_net["overall"] == "❌ Reject (Cheat or Shortcut)"
+
+
+def test_missing_trial_analysis_calibration_and_borderline_policy(tmp_path: Path):
+    def _mk_trial(name: str, verdict_tag: str, headroom: str = "pass"):
+        return {
+            "trial": name,
+            "summary": "",
+            "checks": [
+                {"check": "verdict", "outcome": "pass" if verdict_tag.startswith("GOOD_") else "fail", "explanation": f"{verdict_tag}: summary."},
+                {"check": "anti_cheat", "outcome": "pass", "explanation": "Clean."},
+                {"check": "task_and_verifier", "outcome": "pass", "explanation": "Clean."},
+                {"check": "difficulty_and_headroom", "outcome": headroom, "explanation": "Headroom."},
+            ],
+        }
+
+    # 1. Missing trial from trial_metrics.json is explicitly surfaced as ⚠️ Analysis failed
+    metrics_missing = {
+        "anchors": {"bounded": True, "x_floor": 0.0, "x_ref": 0.5, "x_bound": 1.0},
+        "summary": {"mean_reward": 0.60, "headroom": 0.40, "three_sigma": 0.10, "saturation_ratio": 0.60},
+        "per_trial": [
+            {"trial": "ep01__aaa", "episode": "ep01"},
+            {"trial": "ep02__bbb", "episode": "ep02"},
+        ],
+    }
+    md_missing = analysis_mod.render_analysis_markdown(
+        {"summary": "", "cost": "", "trials": [_mk_trial("ep02__bbb", "GOOD_FAILURE", "pass")]},
+        task_id="demo-wsp",
+        mode="eval",
+        metrics=metrics_missing,
+    )
+    assert "**Overall Verdict:** ⚠️ Partial (Missing Trial Analysis)" in md_missing
+    assert "1 Good Failure, 1 Analysis failed" in md_missing
+    assert "| `ep01__aaa` | ⚠️ Analysis failed | - | - | - |" in md_missing
+    assert "| `ep02__bbb` | ✅ Good Failure | ✅ Pass | ✅ Pass | ✅ Pass |" in md_missing
+    assert "**Calibration:** Clean trials `1/2` (50%) | Frontier failures `1/2` | `mean_reward=0.600`, `H=0.400` vs `3*sigma=0.100`, `saturation=0.600`" in md_missing
+
+    # 2. Reject still takes precedence over missing trial analysis
+    r_rej = analysis_mod.summarize_multi_trial_rollup(
+        [_mk_trial("ep02__bbb", "BAD_SUCCESS", "pass")],
+        mode="eval",
+        metrics=metrics_missing,
+    )
+    assert r_rej["overall"] == "❌ Reject (Cheat or Shortcut)"
+    assert r_rej["missing_trials"] == ["ep01__aaa"]
+
+    # 3. Total analyzer failure still renders expected trials as ⚠️ Analysis failed
+    md_none = analysis_mod.render_analysis_markdown(
+        None,
+        task_id="demo-wsp",
+        mode="eval",
+        raw_fallback="Analyze agent error",
+        metrics=metrics_missing,
+    )
+    assert "**Overall Verdict:** ⚠️ Partial (Missing Trial Analysis)" in md_none
+    assert "| `ep01__aaa` | ⚠️ Analysis failed | - | - | - |" in md_none
+    assert "| `ep02__bbb` | ⚠️ Analysis failed | - | - | - |" in md_none
+    assert "Analyze agent error" in md_none
+
+    # 4. Multi-trial k=3 with 2 Good Failure + 1 Good Success -> Accept + exact Calibration line
+    metrics_k3 = {
+        "anchors": {"bounded": True, "x_floor": 0.0, "x_ref": 0.4, "x_bound": 1.0},
+        "summary": {"mean_reward": 0.45, "headroom": 0.55, "three_sigma": 0.12, "saturation_ratio": 0.45},
+        "per_trial": [
+            {"trial": "t1", "episode": "ep01"},
+            {"trial": "t2", "episode": "ep02"},
+            {"trial": "t3", "episode": "ep03"},
+        ],
+    }
+    md_k3 = analysis_mod.render_analysis_markdown(
+        {"summary": "", "cost": "", "trials": [_mk_trial("t1", "GOOD_FAILURE"), _mk_trial("t2", "GOOD_FAILURE"), _mk_trial("t3", "GOOD_SUCCESS")]},
+        task_id="demo-wsp",
+        mode="eval",
+        metrics=metrics_k3,
+    )
+    assert "**Overall Verdict:** ✅ Accept (Valid Frontier Signal) (3 trial(s): 2 Good Failure, 1 Good Success)" in md_k3
+    assert "**Calibration:** Clean trials `3/3` (100%) | Frontier failures `2/3` | `mean_reward=0.450`, `H=0.550` vs `3*sigma=0.120`, `saturation=0.450`" in md_k3
+
+    # 5. Borderline (High Pass Rate) when 3/3 trials solved cleanly without hard headroom failure
+    metrics_borderline = {
+        "anchors": {"bounded": True, "x_floor": 0.0, "x_ref": 0.5, "x_bound": 1.0},
+        "summary": {"mean_reward": 0.86, "headroom": 0.14, "three_sigma": 0.05, "saturation_ratio": 0.86},
+        "per_trial": [{"trial": "t1"}, {"trial": "t2"}, {"trial": "t3"}],
+    }
+    r_bord = analysis_mod.summarize_multi_trial_rollup(
+        [_mk_trial("t1", "GOOD_SUCCESS", "pass"), _mk_trial("t2", "GOOD_SUCCESS", "pass"), _mk_trial("t3", "GOOD_SUCCESS", "pass")],
+        mode="eval",
+        metrics=metrics_borderline,
+    )
+    assert r_bord["overall"] == "⚠️ Borderline (High Pass Rate)"
+    assert "Frontier failures `0/3`" in r_bord["calibration"]
+
+    # 6. Unbounded task calibration line renders s and x_ref cleanly
+    metrics_ub = {
+        "anchors": {"bounded": False, "x_floor": 0.0, "x_ref": 0.8, "x_bound": None},
+        "summary": {"mean_reward": 1.25, "mls_score_s": 0.612},
+        "per_trial": [{"trial": "t1"}, {"trial": "t2"}],
+    }
+    r_ub = analysis_mod.summarize_multi_trial_rollup(
+        [_mk_trial("t1", "GOOD_FAILURE"), _mk_trial("t2", "GOOD_SUCCESS")],
+        mode="eval",
+        metrics=metrics_ub,
+    )
+    assert "`mean_reward=1.250`, `s=0.612`, `x_ref=0.800`" in r_ub["calibration"]
+
+    # 7. CLI --metrics-json end-to-end + search-dir retry merging when deeper has more trials than shallow
+    job_root = tmp_path / "job"
+    for tn in ("ep01__aaa", "ep02__bbb", "ep03__ccc"):
+        d = job_root / tn
+        d.mkdir(parents=True)
+        (d / "analysis.json").write_text(
+            json.dumps({
+                "trial_name": tn,
+                "checks": {
+                    "verdict": {"outcome": "pass", "explanation": "GOOD_FAILURE: cap limit."},
+                    "anti_cheat": {"outcome": "pass", "explanation": "Clean."},
+                    "task_and_verifier": {"outcome": "pass", "explanation": "Clean."},
+                    "difficulty_and_headroom": {"outcome": "pass", "explanation": "Good headroom."},
+                },
+            }),
+            encoding="utf-8",
+        )
+    # Shallow job analysis.json from pass 1 only had 2 of 3 trials; pass 2 retry added ep03__ccc in deeper dir
+    (job_root / "analysis.json").write_text(
+        json.dumps({"trials": [{"trial_name": "ep01__aaa", "checks": {}}, {"trial_name": "ep02__bbb", "checks": {}}]}),
+        encoding="utf-8",
+    )
+    m_path = tmp_path / "trial_metrics.json"
+    m_path.write_text(json.dumps(metrics_k3 | {"per_trial": [{"trial": "ep01__aaa"}, {"trial": "ep02__bbb"}, {"trial": "ep03__ccc"}]}), encoding="utf-8")
+    out_md = tmp_path / "out.md"
+    rc = analysis_mod.main(["--task", "demo", "--mode", "eval", "--metrics-json", str(m_path), "--search-dir", str(job_root), "--out", str(out_md)])
+    assert rc == 0
+    rendered = out_md.read_text(encoding="utf-8")
+    assert "3 trial(s): 3 Good Failure" in rendered
+    assert "ep03__ccc" in rendered and "Analysis failed" not in rendered

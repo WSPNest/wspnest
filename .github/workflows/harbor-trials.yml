@@ -947,9 +947,16 @@ jobs:
             --metrics-json trial_metrics.json \
             --meta-out ci_trial_meta.json
 
-          # 4. Run native Harbor trajectory analyzer with full quantitative context
+          # 4. Run native Harbor trajectory analyzer with full quantitative context (retry missing trials once)
           if [ -n "$JOB_DIR" ] && harbor analyze --help >/dev/null 2>&1; then
-            harbor analyze "$JOB_DIR" -m "$ANALYZE_MODEL" -r ci_effective_rubric.toml > harbor_analyze.md 2>&1 || true
+            harbor analyze "$JOB_DIR" -m "$ANALYZE_MODEL" -r ci_effective_rubric.toml -n 2 > harbor_analyze.md 2>&1 || true
+            for tdir in "$JOB_DIR"/*/; do
+              [ -f "$tdir/result.json" ] || continue
+              if [ ! -f "$tdir/analysis.json" ]; then
+                echo "Retrying harbor analyze once for missing trial: $(basename "$tdir")" >> harbor_analyze.md
+                harbor analyze "$tdir" -m "$ANALYZE_MODEL" -r ci_effective_rubric.toml -n 1 >> harbor_analyze.md 2>&1 || true
+              fi
+            done
           fi
 
       - name: Render scoreboard and dedicated trajectory analysis
@@ -999,6 +1006,8 @@ jobs:
             SEARCH_ARGS=()
             if [ -d ci_harbor_jobs ]; then SEARCH_ARGS+=(--search-dir ci_harbor_jobs); fi
             if [ -d jobs ]; then SEARCH_ARGS+=(--search-dir jobs); fi
+            METRICS_ARGS=()
+            if [ -s trial_metrics.json ]; then METRICS_ARGS=(--metrics-json trial_metrics.json); fi
             ANALYSIS_MODE="eval"
             if [ "$MODE" = "cheat" ]; then ANALYSIS_MODE="cheat"; fi
             NET_ARGS=()
@@ -1007,6 +1016,7 @@ jobs:
               --task "$TASK_ID" \
               --mode "$ANALYSIS_MODE" \
               --analysis-md harbor_analyze.md \
+              "${METRICS_ARGS[@]}" \
               "${SEARCH_ARGS[@]}" \
               --model "$ANALYZE_MODEL" \
               --head-sha "$HEAD_SHA" \
@@ -1232,19 +1242,56 @@ jobs:
           CARD_FILE=$(find ci_analyze -maxdepth 3 -name task.yaml 2>/dev/null | head -n 1 || true)
           CARD_PREP=()
           if [ -n "$CARD_FILE" ]; then CARD_PREP=(--task-card "$CARD_FILE"); fi
-          METRICS_FILE=$(find ci_analyze -maxdepth 3 -name trial_metrics.json 2>/dev/null | head -n 1 || true)
+          PREV_METRICS=$(find ci_analyze -maxdepth 3 -name trial_metrics.json 2>/dev/null | head -n 1 || true)
+          LOG_FILE=$(find ci_analyze -maxdepth 3 -name harbor_run.log 2>/dev/null | head -n 1 || true)
+          LOG_PREP=()
+          if [ -n "$LOG_FILE" ] && [ -s "$LOG_FILE" ]; then LOG_PREP=(--run-log "$LOG_FILE"); fi
 
-          if [ -z "$METRICS_FILE" ]; then
-            python3 .github/scripts/render_trial_summary.py \
-              --jobs-dir "$JOB_DIR" \
-              --task "$TASK_ID" \
-              --mode "${SOURCE_MODE:-eval}" \
-              --head-sha "$HEAD_SHA" \
-              "${CARD_PREP[@]}" \
-              --summary-json-out trial_metrics.json \
-              --out /dev/null
-            METRICS_FILE="trial_metrics.json"
-          fi
+          ORIG_META=$(python3 - "$PREV_METRICS" "$JOB_DIR" <<'PY'
+          import json, pathlib, sys
+          prev_p = pathlib.Path(sys.argv[1]) if sys.argv[1] else None
+          job_d = pathlib.Path(sys.argv[2])
+          agent = model = ""
+          allow_net = False
+          if prev_p and prev_p.is_file():
+              try:
+                  d = json.loads(prev_p.read_text(encoding="utf-8"))
+                  agent = str(d.get("agent") or "")
+                  model = str(d.get("model") or "")
+                  allow_net = bool(d.get("allow_internet"))
+              except Exception:
+                  pass
+          if not agent or not model:
+              for rp in sorted(job_d.glob("*/result.json")):
+                  try:
+                      rd = json.loads(rp.read_text(encoding="utf-8"))
+                      ac = (rd.get("config") or {}).get("agent") or {}
+                      agent = agent or str(ac.get("name") or "")
+                      model = model or str(ac.get("model_name") or "")
+                      if agent and model:
+                          break
+                  except Exception:
+                      pass
+          print(f"{agent}|{model}|{'true' if allow_net else 'false'}")
+          PY
+          )
+          IFS='|' read -r ORIG_AGENT ORIG_MODEL ORIG_NET <<< "$ORIG_META"
+          NET_SUM=()
+          if [ "$ORIG_NET" = "true" ]; then NET_SUM=(--allow-internet); fi
+
+          python3 .github/scripts/render_trial_summary.py \
+            --jobs-dir "$JOB_DIR" \
+            --task "$TASK_ID" \
+            --mode "${SOURCE_MODE:-eval}" \
+            --agent "$ORIG_AGENT" \
+            --model "$ORIG_MODEL" \
+            --head-sha "$HEAD_SHA" \
+            "${CARD_PREP[@]}" \
+            "${LOG_PREP[@]}" \
+            "${NET_SUM[@]}" \
+            --summary-json-out trial_metrics.json \
+            --out trial_summary.md
+          METRICS_FILE="trial_metrics.json"
 
           PREP_OUT=$(python3 .github/scripts/prepare_analysis_rubric.py \
             --base-rubric "$BASE_RUBRIC" \
@@ -1258,7 +1305,17 @@ jobs:
             NET_ARGS=(--allow-internet)
           fi
 
-          harbor analyze "$JOB_DIR" -m "$MODEL_RESOLVED" -r ci_effective_rubric.toml > harbor_analyze.md 2>&1 || true
+          # Remove stale analysis.json files from the downloaded artifact before re-running
+          find "$JOB_DIR" -name analysis.json -delete 2>/dev/null || true
+
+          harbor analyze "$JOB_DIR" -m "$MODEL_RESOLVED" -r ci_effective_rubric.toml -n 2 > harbor_analyze.md 2>&1 || true
+          for tdir in "$JOB_DIR"/*/; do
+            [ -f "$tdir/result.json" ] || continue
+            if [ ! -f "$tdir/analysis.json" ]; then
+              echo "Retrying harbor analyze once for missing trial: $(basename "$tdir")" >> harbor_analyze.md
+              harbor analyze "$tdir" -m "$MODEL_RESOLVED" -r ci_effective_rubric.toml -n 1 >> harbor_analyze.md 2>&1 || true
+            fi
+          done
 
           SEARCH_ARGS=(--search-dir "$JOB_DIR")
           if [ -d jobs ]; then SEARCH_ARGS+=(--search-dir jobs); fi
@@ -1266,6 +1323,7 @@ jobs:
             --task "$TASK_ID" \
             --mode "${SOURCE_MODE:-eval}" \
             --analysis-md harbor_analyze.md \
+            --metrics-json "$METRICS_FILE" \
             "${SEARCH_ARGS[@]}" \
             --model "$MODEL_RESOLVED" \
             --head-sha "$HEAD_SHA" \
@@ -1285,9 +1343,13 @@ jobs:
             const issue_number = Number(process.env.PR_NUMBER);
             const shortSha = (process.env.HEAD_SHA || '').slice(0, 7);
             const shaTag = shortSha ? `<!-- wspnest-sha:${shortSha} -->` : '';
-            const marker = (process.env.SOURCE_MODE === 'cheat')
+            const isCheat = (process.env.SOURCE_MODE === 'cheat');
+            const marker = isCheat
               ? '<!-- wspnest-trajectory-analysis-cheat -->'
               : '<!-- wspnest-trajectory-analysis -->';
+            const scoreboardMarker = isCheat
+              ? '<!-- wspnest-harbor-cheat -->'
+              : '<!-- wspnest-harbor-trials -->';
             const body = fs.readFileSync('trajectory_analysis.md', 'utf8');
             const isBot = (c) => (c.user && String(c.user.login || '').toLowerCase() === 'github-actions[bot]');
             const comments = await github.paginate(github.rest.issues.listComments, {
@@ -1323,4 +1385,19 @@ jobs:
                 issue_number,
                 body,
               });
+            }
+            // Also refresh existing same-SHA scoreboard comment in place so formatting/scoring updates propagate cleanly
+            if (fs.existsSync('trial_summary.md')) {
+              const summaryBody = fs.readFileSync('trial_summary.md', 'utf8');
+              const existingBoard = shaTag
+                ? comments.find(c => isBot(c) && c.body && c.body.includes(scoreboardMarker) && c.body.includes(shaTag))
+                : comments.find(c => isBot(c) && c.body && c.body.includes(scoreboardMarker));
+              if (existingBoard && summaryBody.trim()) {
+                await github.rest.issues.updateComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  comment_id: existingBoard.id,
+                  body: summaryBody,
+                });
+              }
             }
