@@ -5,7 +5,7 @@
 - [ ] `task.yaml` passes `schemas/task.schema.json` via `uv run wspnest lint`.
 - [ ] `test.pinned` records immutable 40-character model, dataset, or upstream commit hashes.
 - [ ] `credit.authors`, `credit.adapted_by`, and `license` are accurate. Non-redistributable weights download at container build time (`license.redistributed: false`).
-- [ ] Any known limitations are documented in `known_issues.yaml` and `KNOWN_ISSUES.md`.
+- [ ] Any known limitations are documented in `known_issues.yaml`.
 
 ## 2. Harbor container and verifier hygiene
 

@@ -32,3 +32,4 @@ model_aliases:
   sol: openai/gpt-6.2-sol
   gemini: gemini/gemini-4-carbon
   neon: gemini/gemini-4-neon
+  deepseek: deepseek/deepseek-reasoner

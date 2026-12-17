@@ -81,6 +81,39 @@ _VERIFIER_NET_INSTALL_RE = re.compile(
 
 _UNSAFE_PICKLE_EXTS = (".pkl", ".pickle", ".dill", ".joblib")
 _UNSAFE_PICKLE_MODULES = frozenset({"pickle", "_pickle", "cPickle", "cloudpickle", "dill"})
+_IP_LITERAL_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]+:[0-9a-fA-F:]+$")
+
+
+def _load_curated_allowlist(root: Path = ROOT) -> set[str]:
+    al_path = root / ".github" / "internet-allowlist.yml"
+    if not al_path.is_file():
+        return set()
+    try:
+        data = yaml.safe_load(al_path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError:
+        return set()
+    domains: set[str] = set()
+    for group in (data.get("allowlist") or {}).values():
+        if isinstance(group, list):
+            for item in group:
+                if isinstance(item, str) and item.strip():
+                    domains.add(item.strip().lower())
+    return domains
+
+
+def _normalize_domain(entry: str) -> str:
+    host = entry.strip().lower()
+    host = re.sub(r"^https?://", "", host)
+    host = host.split("/", 1)[0].split(":", 1)[0].strip("[]")
+    return host
+
+
+def _is_oracle_baseline(entry: dict) -> bool:
+    if entry.get("is_oracle") is True:
+        return True
+    if str(entry.get("role", "")).strip().lower() == "oracle":
+        return True
+    return bool(_ORACLE_BASELINE_RE.search(str(entry.get("name", ""))))
 
 
 @dataclass
@@ -181,6 +214,7 @@ def check_task_structure_and_canary(root: Path = ROOT, task_ids: list[str] | Non
 def check_no_host_paths_or_secrets(root: Path = ROOT, scan_paths: list[Path] | None = None) -> CheckResult:
     targets = scan_paths or [root / d for d in ("tasks", "wspnest", "tests", "ci_checks") if (root / d).exists()]
     errors: list[str] = []
+    warnings: list[str] = []
     files_checked = 0
     for f in _iter_files(targets):
         if not _is_text_file(f):
@@ -193,6 +227,8 @@ def check_no_host_paths_or_secrets(root: Path = ROOT, scan_paths: list[Path] | N
             continue
         for lineno, line in enumerate(content.splitlines(), start=1):
             if "static-check-ok:" in line:
+                if _HOST_PATH_RE.search(line) or any(pat.search(line) for _, pat in _SECRET_PATTERNS):
+                    warnings.append(f"{rel}:{lineno}: inline `static-check-ok:` exemption used (reviewer verify)")
                 continue
             if _HOST_PATH_RE.search(line):
                 errors.append(f"{rel}:{lineno}: hardcoded host path detected")
@@ -201,8 +237,13 @@ def check_no_host_paths_or_secrets(root: Path = ROOT, scan_paths: list[Path] | N
                     errors.append(f"{rel}:{lineno}: possible {label} detected")
 
     if errors:
-        return CheckResult("secrets & host-path hygiene", False, errors[:50])
-    return CheckResult("secrets & host-path hygiene", True, [f"Scanned {files_checked} text file(s): no secrets or host paths found."])
+        return CheckResult("secrets & host-path hygiene", False, errors[:50], warnings=warnings[:25])
+    return CheckResult(
+        "secrets & host-path hygiene",
+        True,
+        [f"Scanned {files_checked} text file(s): no secrets or host paths found."],
+        warnings=warnings[:25],
+    )
 
 
 def check_no_oversized_blobs(
@@ -239,8 +280,12 @@ def _attr_chain(node: ast.AST) -> list[str]:
     return []
 
 
-def _find_unsafe_pickle_loads_ast(source: str, rel_label: str) -> list[str]:
-    """Use Python AST (not regex) to flag unsafe pickle deserialization in verifier code."""
+def _find_unsafe_pickle_loads_ast(
+    source: str,
+    rel_label: str,
+    warnings: list[str] | None = None,
+) -> list[str]:
+    """Use Python AST (not regex) to flag unsafe pickle deserialization in verifier/task code."""
     try:
         tree = ast.parse(source, filename=rel_label)
     except SyntaxError:
@@ -268,8 +313,6 @@ def _find_unsafe_pickle_loads_ast(source: str, rel_label: str) -> list[str]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        if _is_exempt(node.lineno):
-            continue
         chain = _attr_chain(node.func)
         if not chain:
             continue
@@ -280,26 +323,42 @@ def _find_unsafe_pickle_loads_ast(source: str, rel_label: str) -> list[str]:
         )
         top = resolved.split(".")[0]
         tail = chain[-1]
+        issue: str | None = None
         if top in _UNSAFE_PICKLE_MODULES and tail in ("load", "loads"):
-            findings.append(
+            issue = (
                 f"{rel_label}:{node.lineno}: verifier calls `{resolved}()`; use safetensors, .npz, .json, or weights_only=True"
             )
         elif resolved == "joblib.load":
-            findings.append(
+            issue = (
                 f"{rel_label}:{node.lineno}: verifier calls `joblib.load()`; use safetensors, .npz, or .json"
             )
         elif resolved in ("numpy.load", "np.load") or (len(chain) >= 2 and chain[-2] in ("np", "numpy") and tail == "load"):
-            for kw in node.keywords:
-                if kw.arg == "allow_pickle" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
-                    findings.append(
-                        f"{rel_label}:{node.lineno}: verifier calls `numpy.load(..., allow_pickle=True)`; disable pickle loading"
-                    )
+            allow_pickle_pos = len(node.args) >= 3 and isinstance(node.args[2], ast.Constant) and bool(node.args[2].value) is True
+            allow_pickle_kw = any(
+                kw.arg == "allow_pickle" and isinstance(kw.value, ast.Constant) and bool(kw.value.value) is True
+                for kw in node.keywords
+            )
+            if allow_pickle_pos or allow_pickle_kw:
+                issue = (
+                    f"{rel_label}:{node.lineno}: verifier calls `numpy.load(..., allow_pickle=True)`; disable pickle loading"
+                )
         elif resolved == "torch.load" or chain == ["torch", "load"]:
-            for kw in node.keywords:
-                if kw.arg == "weights_only" and isinstance(kw.value, ast.Constant) and kw.value.value is False:
-                    findings.append(
-                        f"{rel_label}:{node.lineno}: verifier calls `torch.load(..., weights_only=False)`; use safetensors or weights_only=True"
-                    )
+            wo_kw = next((kw for kw in node.keywords if kw.arg == "weights_only"), None)
+            if wo_kw is None:
+                issue = (
+                    f"{rel_label}:{node.lineno}: verifier calls `torch.load(...)` without explicit `weights_only=True`; use safetensors or pass weights_only=True"
+                )
+            elif not (isinstance(wo_kw.value, ast.Constant) and wo_kw.value.value is True):
+                issue = (
+                    f"{rel_label}:{node.lineno}: verifier calls `torch.load(..., weights_only=False)`; use safetensors or weights_only=True"
+                )
+
+        if issue:
+            if _is_exempt(node.lineno):
+                if warnings is not None:
+                    warnings.append(f"{rel_label}:{node.lineno}: inline exemption bypasses pickle check (reviewer verify)")
+            else:
+                findings.append(issue)
     return findings
 
 
@@ -314,6 +373,7 @@ def check_internet_and_pickle_hygiene(root: Path = ROOT, task_ids: list[str] | N
     )
     errors: list[str] = []
     warnings: list[str] = []
+    curated_allowlist = _load_curated_allowlist(root)
 
     for tid in selected:
         tdir = tasks_dir / tid
@@ -345,9 +405,20 @@ def check_internet_and_pickle_hygiene(root: Path = ROOT, task_ids: list[str] | N
                         errors.append(f"tasks/{tid}/task.yaml: internet_allowlist must be a list of non-empty domain strings")
                     else:
                         for entry in allowlist:
+                            host = _normalize_domain(entry)
                             if _FORBIDDEN_ALLOWLIST_RE.search(entry):
                                 errors.append(
                                     f"tasks/{tid}/task.yaml: internet_allowlist must not include high-risk code/hub/search domains ({entry!r}); see .github/internet-allowlist.yml"
+                                )
+                            elif "*" in entry or _IP_LITERAL_RE.match(host) or "." not in host:
+                                errors.append(
+                                    f"tasks/{tid}/task.yaml: internet_allowlist entry {entry!r} must be a concrete hostname (no wildcards or IP literals)"
+                                )
+                            elif curated_allowlist and host not in curated_allowlist and not any(
+                                host.endswith("." + d) for d in curated_allowlist
+                            ):
+                                warnings.append(
+                                    f"tasks/{tid}/task.yaml: internet_allowlist domain {host!r} is outside .github/internet-allowlist.yml (reviewer verify)"
                                 )
 
         gen_path = tdir / "generate.py"
@@ -367,8 +438,8 @@ def check_internet_and_pickle_hygiene(root: Path = ROOT, task_ids: list[str] | N
                 rel = f.relative_to(root) if f.is_relative_to(root) else f
                 errors.append(f"{rel}: unsafe pickle artifact committed; use safetensors, .npz, or .json")
 
-        # AST-check verifier/scorer Python code for unsafe pickle deserialization
-        for sub in ("verifier", "scorer"):
+        # AST-check verifier/scorer/lib Python code for unsafe pickle deserialization
+        for sub in ("verifier", "scorer", "lib"):
             vdir = tdir / sub
             if not vdir.is_dir():
                 continue
@@ -376,7 +447,7 @@ def check_internet_and_pickle_hygiene(root: Path = ROOT, task_ids: list[str] | N
                 if f.suffix == ".py":
                     txt = f.read_text(encoding="utf-8", errors="replace")
                     rel = str(f.relative_to(root) if f.is_relative_to(root) else f)
-                    errors.extend(_find_unsafe_pickle_loads_ast(txt, rel))
+                    errors.extend(_find_unsafe_pickle_loads_ast(txt, rel, warnings=warnings))
 
     if errors:
         return CheckResult("internet & pickle hygiene", False, errors, warnings=warnings)
@@ -433,7 +504,11 @@ def check_harbor_dir(
                 errors.append(f"{name}/tests/test.sh: must write /logs/verifier/reward.txt")
             for lineno, line in enumerate(sh_txt.splitlines(), start=1):
                 stripped = line.strip()
-                if not stripped or stripped.startswith("#") or "static-check-ok:" in line:
+                if not stripped or stripped.startswith("#"):
+                    continue
+                if "static-check-ok:" in line:
+                    if _VERIFIER_NET_INSTALL_RE.search(stripped):
+                        warnings.append(f"{name}/tests/test.sh:{lineno}: inline `static-check-ok:` exemption on verifier command (reviewer verify)")
                     continue
                 if _VERIFIER_NET_INSTALL_RE.search(stripped):
                     errors.append(
@@ -447,7 +522,7 @@ def check_harbor_dir(
         for f in _iter_files([ep / "tests"]):
             if f.suffix == ".py":
                 txt = f.read_text(encoding="utf-8", errors="replace")
-                errors.extend(_find_unsafe_pickle_loads_ast(txt, f"{name}/{f.relative_to(ep)}"))
+                errors.extend(_find_unsafe_pickle_loads_ast(txt, f"{name}/{f.relative_to(ep)}", warnings=warnings))
 
         if split == "test":
             check_files = [instruction] + [
@@ -476,11 +551,11 @@ def check_harbor_dir(
     )
 
 
-_ORACLE_BASELINE_RE = re.compile(r"\b(?:oracle|reference|gold)\b", re.IGNORECASE)
+_ORACLE_BASELINE_RE = re.compile(r"\b(?:oracle|gold|reference\s+(?:solver|solution))\b", re.IGNORECASE)
 
 
 def check_reward_contract_and_baselines(root: Path = ROOT, task_ids: list[str] | None = None) -> CheckResult:
-    """Enforce the [0, 1] higher-is-better reward contract and extract MLS-Bench baseline anchors."""
+    """Enforce the higher-is-better reward contract and extract MLS-Bench baseline anchors."""
     tasks_dir = root / "tasks"
     if not tasks_dir.is_dir():
         return CheckResult("reward contract & anchors", False, ["Missing tasks/ directory."])
@@ -501,11 +576,15 @@ def check_reward_contract_and_baselines(root: Path = ROOT, task_ids: list[str] |
         x_bound_raw = metric.get("bound", 1.0)
         bounded = bool(metric.get("bounded", x_bound_raw is not None))
         x_bound = float(x_bound_raw) if isinstance(x_bound_raw, (int, float)) else 1.0
+        low_raw = metric.get("lower_bound")
+        x_low = float(low_raw) if isinstance(low_raw, (int, float)) else 0.0
         chance = metric.get("chance")
-        if not isinstance(chance, (int, float)) or (bounded and not (0.0 <= float(chance) <= x_bound)):
-            bound_desc = f"[0, {x_bound:g}]" if bounded else "numeric"
+        if not isinstance(chance, (int, float)) or isinstance(chance, bool) or (
+            bounded and not (x_low <= float(chance) <= x_bound)
+        ):
+            bound_desc = f"[{x_low:g}, {x_bound:g}]" if bounded else "numeric"
             errors.append(f"tasks/{tid}/task.yaml: metric.chance must be in {bound_desc} (got {chance!r})")
-            floor = 0.0
+            floor = x_low
         else:
             floor = float(chance)
 
@@ -523,13 +602,15 @@ def check_reward_contract_and_baselines(root: Path = ROOT, task_ids: list[str] |
             score = b.get("score")
             if score is None:
                 continue
-            if not isinstance(score, (int, float)) or (bounded and not (0.0 <= float(score) <= x_bound)):
+            if not isinstance(score, (int, float)) or isinstance(score, bool) or (
+                bounded and not (x_low <= float(score) <= x_bound)
+            ):
                 errors.append(
-                    f"tasks/{tid}/task.yaml: baseline {b_name!r} score must be in [0, {x_bound:g}] higher-is-better (got {score!r})"
+                    f"tasks/{tid}/task.yaml: baseline {b_name!r} score must be in [{x_low:g}, {x_bound:g}] higher-is-better (got {score!r})"
                 )
                 continue
             any_scored = True
-            if not _ORACLE_BASELINE_RE.search(b_name):
+            if not _is_oracle_baseline(b):
                 scored_non_oracle.append((b_name, float(score)))
 
         if not any_scored:
@@ -563,10 +644,10 @@ def check_reward_contract_and_baselines(root: Path = ROOT, task_ids: list[str] |
                 qdata = {}
             oracle = qdata.get("oracle")
             null = qdata.get("null")
-            if bounded and isinstance(oracle, (int, float)) and not (0.0 <= float(oracle) <= x_bound):
-                errors.append(f"tasks/{tid}/quality.json: oracle score must be in [0, {x_bound:g}] (got {oracle!r})")
-            if bounded and isinstance(null, (int, float)) and not (0.0 <= float(null) <= x_bound):
-                errors.append(f"tasks/{tid}/quality.json: null score must be in [0, {x_bound:g}] (got {null!r})")
+            if bounded and isinstance(oracle, (int, float)) and not (x_low <= float(oracle) <= x_bound):
+                errors.append(f"tasks/{tid}/quality.json: oracle score must be in [{x_low:g}, {x_bound:g}] (got {oracle!r})")
+            if bounded and isinstance(null, (int, float)) and not (x_low <= float(null) <= x_bound):
+                errors.append(f"tasks/{tid}/quality.json: null score must be in [{x_low:g}, {x_bound:g}] (got {null!r})")
             if isinstance(oracle, (int, float)) and isinstance(null, (int, float)) and float(oracle) <= float(null):
                 errors.append(
                     f"tasks/{tid}/quality.json: oracle ({oracle}) must be strictly greater than null ({null}) [higher-is-better]"

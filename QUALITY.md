@@ -1,7 +1,7 @@
 # Quality bars
 
 Every task and adapter must meet these before it is merged. Bars marked **(auto)** are checked by
-`python -m wspnest validate` or `python -m wspnest check <task>`; the rest are checked in review.
+`uv run wspnest lint` or `uv run wspnest check <task>`; the rest are checked in review.
 
 `wspnest check` writes `tasks/<id>/quality.json` with the result of every automated bar, and `wspnest validate` fails
 for a task whose `quality.json` is missing or not passing. Commit `quality.json` with the PR.
@@ -59,4 +59,4 @@ for a task whose `quality.json` is missing or not passing. Commit `quality.json`
 
 - The card's `summary`, `metric.description` and `notes` say what is measured, how, and the known limitations;
   `runtime` says what hardware it needs.
-- One maintainer approves the PR. For tasks built on someone else's work, the original authors are credited on the card.
+- Two distinct non-author maintainers approve the PR. For tasks built on someone else's work, the original authors are credited on the card.

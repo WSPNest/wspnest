@@ -108,12 +108,13 @@ class TaskQualityTests(unittest.TestCase):
         self.assertEqual(totals, {"PASS": 1, "WAIVED": 0, "WARN": 1, "FAIL": 1})
         self.assertIn(tq.COMMENT_MARKER, md)
         self.assertIn("<!-- wspnest-sha:abcdef1 -->", md)
-        self.assertIn("### Task Quality Check", md)
+        self.assertIn("### `/review` Task Quality Check", md)
+        self.assertNotIn("·", md)
         self.assertNotIn("(Advisory)", md)
         self.assertIn("(at)author / 'score'", md)
         # Advisory mode opt-in still renders cleanly
         md_adv, _ = tq.render_review_comment(reports, sha="abcdef1234567", model="claude-sonnet-5-5", enforce_mode="advisory")
-        self.assertIn("### Task Quality Check (Advisory)", md_adv)
+        self.assertIn("### `/review` Task Quality Check (Advisory)", md_adv)
         # Default compute_status is blocking (failure on unwaived FAIL)
         state, _ = tq.compute_status(totals)
         self.assertEqual(state, "failure")
@@ -224,7 +225,7 @@ class TaskQualityTests(unittest.TestCase):
             }, clear=False), \
             mock.patch.object(tq, "load_reviewers", return_value={"atharva-naik"}), \
             mock.patch.object(tq, "gh_api", return_value=pr_data), \
-            mock.patch.object(tq, "gh_pages", side_effect=[[{"filename": "tasks/demo/task.yaml"}], []]), \
+            mock.patch.object(tq, "gh_pages", side_effect=[[{"filename": "tasks/demo/task.yaml"}], [], []]), \
             mock.patch.object(tq, "build_snapshot", return_value={"task": "demo", "files": ["task.yaml"], "evidence": "ev"}), \
             mock.patch.object(tq, "call_judge", return_value={"wsp_scope": ("PASS", "ok")}) as m_judge, \
             mock.patch.object(tq, "upsert_sticky_comment") as m_post, \
@@ -376,19 +377,62 @@ class TaskQualityTests(unittest.TestCase):
         tmp.write_text(json.dumps(event), encoding="utf-8")
         try:
             with mock.patch.dict(tq.ENV, {
-                "GITHUB_EVENT_NAME": "pull_request_target",
+                "GITHUB_EVENT_NAME": "pull_request",
                 "GITHUB_EVENT_PATH": str(tmp),
                 "GITHUB_REPOSITORY": "WSPNest/wspnest",
                 "GH_TOKEN": "tok",
                 "ANTHROPIC_API_KEY": "key",
             }, clear=False), \
             mock.patch.object(tq, "gh_api", side_effect=[pr_data, {"files": [{"filename": "README.md"}]}]), \
+            mock.patch.object(tq, "gh_pages", side_effect=[[{"filename": "tasks/demo/task.yaml"}], []]), \
             mock.patch.object(tq, "call_judge") as m_judge:
                 rc = tq.main()
                 self.assertEqual(rc, 0)
                 m_judge.assert_not_called()
+
+            # Non-task PR marks WSPNest / task quality as success (skipped) so branch protection never deadlocks
+            with mock.patch.dict(tq.ENV, {
+                "GITHUB_EVENT_NAME": "pull_request",
+                "GITHUB_EVENT_PATH": str(tmp),
+                "GITHUB_REPOSITORY": "WSPNest/wspnest",
+                "GH_TOKEN": "tok",
+                "ANTHROPIC_API_KEY": "key",
+            }, clear=False), \
+            mock.patch.object(tq, "gh_api", return_value=pr_data), \
+            mock.patch.object(tq, "gh_pages", return_value=[{"filename": "README.md"}]), \
+            mock.patch.object(tq, "post_status") as m_status, \
+            mock.patch.object(tq, "call_judge") as m_judge2:
+                rc = tq.main()
+                self.assertEqual(rc, 0)
+                m_judge2.assert_not_called()
+                m_status.assert_called_once_with("2222222", "success", "skipped (non-task PR)")
         finally:
             tmp.unlink(missing_ok=True)
+
+    def test_call_judge_supports_structured_tool_use_response(self):
+        rubric = tq.load_rubric(tq.PRE_TRIAL_RUBRIC)
+        evidence = "task.yaml: id: demo-task\ninstruction.md: Edit row 0 without gradients.\n"
+        fake_resp = {
+            "stop_reason": "tool_use",
+            "content": [{
+                "type": "tool_use",
+                "name": "submit_review",
+                "input": {
+                    "verdicts": [{
+                        "id": "wsp_scope",
+                        "verdict": "PASS",
+                        "reason": "Requires direct weight edit.",
+                        "quote": "Edit row 0 without gradients",
+                    }],
+                },
+            }],
+        }
+        with mock.patch.dict(tq.ENV, {"ANTHROPIC_API_KEY": "key"}, clear=False), \
+             mock.patch.object(tq, "_http_json", return_value=fake_resp) as m_http:
+            res = tq.call_judge(rubric, evidence, "claude-sonnet-5-5")
+            self.assertEqual(res["wsp_scope"][0], "PASS")
+            sent_payload = m_http.call_args.kwargs["payload"]
+            self.assertEqual(sent_payload["tool_choice"], {"type": "tool", "name": "submit_review"})
 
 
 if __name__ == "__main__":

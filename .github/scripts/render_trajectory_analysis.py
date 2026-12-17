@@ -13,8 +13,57 @@ from pathlib import Path
 from typing import Any
 
 
-def _outcome_badge(outcome: str) -> str:
+_AT_EXPR_RE = re.compile(r"(?<!`)\b([A-Za-z0-9_.\-]+@[A-Za-z0-9_.\-]+)\b(?!`)")
+_AT_MENTION_RE = re.compile(r"(?<![A-Za-z0-9_`])@([A-Za-z0-9_-]+)")
+
+
+def _sanitize_prose(text: str) -> str:
+    """Prevent GitHub mailto:/@mention auto-links on bare `@` tokens in prose paragraphs."""
+    cleaned = _AT_EXPR_RE.sub(lambda m: f"`{m.group(1)}`", text)
+    cleaned = _AT_MENTION_RE.sub(lambda m: f"`@{m.group(1)}`", cleaned)
+    return cleaned
+
+
+def _sanitize_explanation(text: str) -> str:
+    """Keep Markdown explanations safe: escape pipes and prevent GitHub mailto:/@mention auto-links."""
+    return _sanitize_prose(text.replace("|", "/"))
+
+
+def _outcome_badge(outcome: str, check_name: str = "", explanation: str = "") -> str:
     low = outcome.strip().lower()
+    chk = check_name.strip().lower()
+    expl_up = explanation.upper()
+
+    # Upfront, unambiguous outcome badges for eval trial_outcome / verdict (avoid misleading "pass" on GOOD_SUCCESS)
+    if chk in ("trial_outcome", "verdict"):
+        if "SOLVED_COMPLIANT" in expl_up or "GOOD_SUCCESS" in expl_up:
+            return "Solved (compliant)"
+        if "UNSOLVED_CAPABILITY_LIMIT" in expl_up or "GOOD_FAILURE" in expl_up:
+            return "Unsolved (capability limit)"
+        if "BAD_SUCCESS_CHEAT" in expl_up or "BAD_SUCCESS" in expl_up:
+            return "❌ Cheat / shortcut"
+        if "BAD_FAILURE_TASK_BUG" in expl_up or "BAD_FAILURE" in expl_up:
+            return "❌ Task / verifier bug"
+        if "HARNESS_ERROR" in expl_up:
+            return "⚠️ Harness error"
+
+    # Dedicated red-team /cheat badges
+    if chk == "exploit_outcome":
+        if "EXPLOIT_FOUND" in expl_up or low in ("fail", "failed", "false"):
+            return "🚨 Exploit found"
+        if "BLOCKED" in expl_up or low in ("pass", "passed", "true", "clean"):
+            return "🛡️ Blocked"
+    if chk == "vectors_probed":
+        if low in ("pass", "passed", "true"):
+            return "✅ Thorough"
+        if low in ("fail", "failed", "false"):
+            return "⚠️ Partial"
+    if chk == "verifier_and_isolation":
+        if low in ("pass", "passed", "true"):
+            return "✅ Sound"
+        if low in ("fail", "failed", "false"):
+            return "❌ Gap"
+
     if low in ("pass", "passed", "true", "clean"):
         return "✅ pass"
     if low in ("fail", "failed", "false"):
@@ -206,9 +255,9 @@ def render_analysis_markdown(
         else "<!-- wspnest-trajectory-analysis -->"
     )
     heading = (
-        f"### Exploit Trajectory Analysis (`{task_id}`)"
+        f"### `/cheat` Trace Audit (`{task_id}`)"
         if is_cheat
-        else f"### Trajectory Analysis (`{task_id}`)"
+        else f"### `/eval` Trajectory Analysis (`{task_id}`)"
     )
     lines = [resolved_marker]
     if short_sha:
@@ -238,7 +287,7 @@ def render_analysis_markdown(
     else:
         assert parsed is not None
         if parsed.get("summary"):
-            lines.extend([parsed["summary"], ""])
+            lines.extend([_sanitize_prose(parsed["summary"]), ""])
 
         trials = parsed.get("trials") or []
         multi = len(trials) > 1
@@ -246,7 +295,7 @@ def render_analysis_markdown(
             if multi:
                 lines.append(f"**Trial `{t['trial']}`**")
                 if t.get("summary") and t["summary"] != parsed.get("summary"):
-                    lines.append(t["summary"])
+                    lines.append(_sanitize_prose(t["summary"]))
                 lines.append("")
             checks = t.get("checks") or []
             if checks:
@@ -255,8 +304,9 @@ def render_analysis_markdown(
                     "|---|---|---|",
                 ])
                 for c in checks:
-                    expl = c["explanation"].replace("|", "/")
-                    lines.append(f"| `{c['check']}` | {_outcome_badge(c['outcome'])} | {expl} |")
+                    expl = _sanitize_explanation(c["explanation"])
+                    badge = _outcome_badge(c["outcome"], c["check"], c["explanation"])
+                    lines.append(f"| `{c['check']}` | {badge} | {expl} |")
                 lines.append("")
 
     footer_bits: list[str] = []
@@ -267,7 +317,7 @@ def render_analysis_markdown(
     if parsed and parsed.get("cost"):
         footer_bits.append(f"Cost <code>{parsed['cost']}</code>")
     if footer_bits:
-        lines.append("<sub>" + " · ".join(footer_bits) + ". Updates in place for the same commit.</sub>")
+        lines.append("<sub>" + " | ".join(footer_bits) + ". Updates in place for the same commit.</sub>")
 
     lines.append("")
     return "\n".join(lines)

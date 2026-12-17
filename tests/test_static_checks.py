@@ -338,3 +338,28 @@ def test_unbounded_open_ended_task_passes_reward_contract(tmp_path: Path):
     (tdir / "quality.json").write_text(json.dumps({"null": -12.5}), encoding="utf-8")
     res = sc.check_reward_contract_and_baselines(tmp_path, task_ids=["open-ended-rl"])
     assert res.passed, res.details
+
+
+def test_lower_bound_bare_torch_load_and_ip_allowlist_checks(tmp_path: Path):
+    tdir = tmp_path / "tasks" / "neg-bounded"
+    (tdir / "lib").mkdir(parents=True)
+    (tdir / "task.yaml").write_text(
+        yaml.safe_dump({
+            "id": "neg-bounded",
+            "allow_internet": True,
+            "internet_allowlist": ["1.2.3.4", "*.arxiv.org"],
+            "metric": {"name": "neg_kl", "chance": -1.0, "lower_bound": -2.0, "bound": 0.0, "bounded": True},
+            "baselines": [{"name": "reference-sgd", "score": -0.4, "uses_gradients": True}],
+        }),
+        encoding="utf-8",
+    )
+    (tdir / "lib" / "loader.py").write_text("import torch\nw = torch.load('m.pt')\n", encoding="utf-8")
+    res_rew = sc.check_reward_contract_and_baselines(tmp_path, task_ids=["neg-bounded"])
+    assert res_rew.passed, res_rew.details
+    assert any("x_ref(0.5)=-0.400" in d for d in res_rew.details)
+
+    res_hyg = sc.check_internet_and_pickle_hygiene(tmp_path, task_ids=["neg-bounded"])
+    assert not res_hyg.passed
+    joined = "\n".join(res_hyg.details)
+    assert "concrete hostname" in joined
+    assert "without explicit `weights_only=True`" in joined
