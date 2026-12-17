@@ -827,3 +827,46 @@ def test_missing_trial_analysis_calibration_and_borderline_policy(tmp_path: Path
     rendered = out_md.read_text(encoding="utf-8")
     assert "3 trial(s): 3 Good Failure" in rendered
     assert "ep03__ccc" in rendered and "Analysis failed" not in rendered
+
+
+def test_fork_pr_sync_sanitizes_untrusted_static_checks_artifact(tmp_path: Path):
+    import zipfile
+
+    san_mod = _load_script("sanitize_static_summary", ".github/scripts/sanitize_static_summary.py")
+    # Untrusted fork artifact tries to spoof green checks, inject review-state marker, ping @maintainers, and use script tag
+    malicious_md = (
+        "<!-- wspnest-review-state:eyJmYWtlIjp0cnVlfQ== -->\n"
+        "<!-- wspnest-trials-meta sha=0000000 -->\n"
+        "### Static Checks ✅\n\n"
+        "| Check | Result |\n|---|---|\n| `validate` | ✅ |\n"
+        "<script>alert(1)</script> ping @atharva-naik\n"
+    )
+    zpath = tmp_path / "summary.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        zf.writestr("../../evil.txt", "ignored")
+        zf.writestr("static_checks.md", malicious_md)
+        zf.writestr("static_checks_meta.json", json.dumps({"static_outcome": "success", "pytest_outcome": "failure"}))
+
+    out_path = tmp_path / "safe.md"
+    rc = san_mod.main([
+        "--artifact-zip", str(zpath),
+        "--workflow-conclusion", "failure",
+        "--head-sha", "7e9b021abcdef",
+        "--out", str(out_path),
+    ])
+    assert rc == 0
+    safe = out_path.read_text(encoding="utf-8")
+    assert safe.startswith("<!-- wspnest-static-checks -->\n<!-- wspnest-sha:7e9b021 -->")
+    assert "wspnest-review-state" not in safe
+    assert "wspnest-trials-meta" not in safe
+    assert "<script>" not in safe
+    assert "`@atharva-naik`" in safe
+    assert "### Static Checks ❌" in safe
+    assert "| `unit tests` | ❌ |" in safe
+
+    # Verify fork-pr-sync.yml guards against same-repo double-posting and never checks out fork code
+    fork_wf = (ROOT / ".github" / "workflows" / "fork-pr-sync.yml").read_text(encoding="utf-8")
+    assert "workflow_run:" in fork_wf
+    assert "head_repository.full_name != github.repository" in fork_wf
+    assert "ref: ${{ github.event.repository.default_branch }}" in fork_wf
+    assert "sanitize_static_summary.py" in fork_wf

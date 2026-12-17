@@ -60,13 +60,12 @@ Shared Harbor execution defaults live in [`official-config.yaml`](../official-co
 
 ## Handling External Fork Pull Requests
 
-To stay compatible with GitHub's public-repository `pull_request_target` restrictions, `Auto-Assign Reviewers` and `Task Quality Check` run automatically on `pull_request` for same-repo branches and safely skip external fork PRs rather than failing with `startup_failure`.
+To stay compatible with GitHub's public-repository `pull_request_target` restrictions, `Auto-Assign Reviewers`, `Auto-Label PRs`, and `Task Quality Check` skip external fork PRs on `pull_request` rather than failing with `startup_failure`. Once a maintainer clicks **Approve and run** on `Static Checks & Tests`, [`Fork PR Sync`](../.github/workflows/fork-pr-sync.yml) (`workflow_run` on `main`, never executing fork code) automatically posts the sanitized `Static Checks` comment, syncs PR labels, and assigns reviewers.
 
 For an external fork PR:
-1. Inspect the PR diff first (remember `Task Quality Check` never checks out or executes PR code; it reads files over the GitHub API).
-2. Comment `/review` on the PR to run `Task Quality Check` safely from `main`.
-3. Optionally assign reviewers via **Actions -> Auto-Assign Reviewers -> Run workflow** (leave `pr_number` empty to backfill all open ready PRs, or pass the PR number).
-4. Once the code is audited, run `/nop`, `/oracle`, `/baselines`, `/cheat`, and `/eval` normally via PR comments.
+1. Inspect the PR diff first and click **Approve and run** on `Static Checks & Tests` (`Fork PR Sync` then posts the `Static Checks` comment, syncs labels, and requests reviewers automatically).
+2. Comment `/review` on the PR to run `Task Quality Check` safely from `main` (it reads PR files over the GitHub API and never executes PR code).
+3. Once the code is audited, run `/nop`, `/oracle`, `/baselines`, `/cheat`, and `/eval` normally via PR comments.
 
 ## Repository Settings and Branch Protection
 

@@ -66,12 +66,37 @@ jobs:
         run: |
           PYTHONPATH=. pytest -q tests/
 
+      - name: Write step summary and artifact metadata
+        if: always() && github.event_name == 'pull_request'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          STATIC_OUTCOME: ${{ steps.static.outcome }}
+          PYTEST_OUTCOME: ${{ steps.pytest.outcome }}
+        run: |
+          if [ -s static_checks.md ]; then
+            cat static_checks.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          python3 - <<'PY'
+          import json, os
+          meta = {
+              "pr_number": int(os.environ["PR_NUMBER"]),
+              "head_sha": os.environ["HEAD_SHA"],
+              "static_outcome": os.environ["STATIC_OUTCOME"],
+              "pytest_outcome": os.environ["PYTEST_OUTCOME"],
+          }
+          with open("static_checks_meta.json", "w", encoding="utf-8") as fh:
+              json.dump(meta, fh)
+          PY
+
       - name: Upload static checks summary artifact
-        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        if: always() && github.event_name == 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: static-checks-summary-${{ github.event.pull_request.number }}-${{ github.run_id }}
-          path: static_checks.md
+          path: |
+            static_checks.md
+            static_checks_meta.json
           retention-days: 3
           if-no-files-found: ignore
 

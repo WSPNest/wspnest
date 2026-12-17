@@ -1,0 +1,294 @@
+name: Fork PR Sync
+
+on:
+  # Safely posts Static Checks summaries, syncs labels, and requests reviewers for external
+  # fork PRs after Static Checks & Tests completes. Runs exclusively on trusted default-branch
+  # code and never checks out or executes untrusted fork code.
+  workflow_run:
+    workflows: ["Static Checks & Tests"]
+    types: [completed]
+
+concurrency:
+  group: fork-pr-sync-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  sync-fork-pr:
+    name: Sync External Fork PR Summary, Labels & Reviewers
+    runs-on: ubuntu-latest
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name != github.repository
+    steps:
+      - name: Checkout trusted default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install classifier dependency
+        run: python -m pip install --quiet pyyaml
+
+      - name: Resolve fork PR, post sanitized Static Checks summary, sync labels & reviewers
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { execFileSync } = require('child_process');
+            const fs = require('fs');
+            const path = require('path');
+
+            const run = context.payload.workflow_run;
+            const headSha = String(run.head_sha || '').trim();
+            const headRepoFull = String((run.head_repository && run.head_repository.full_name) || '').trim();
+            const repoFull = `${context.repo.owner}/${context.repo.repo}`;
+            if (!headSha || !headRepoFull || headRepoFull.toLowerCase() === repoFull.toLowerCase()) {
+              core.info('Not an external fork PR run; skipping.');
+              return;
+            }
+
+            // 1. Resolve the matching open fork PR strictly via GitHub API (never trust artifact PR numbers).
+            let targetPr = null;
+            const linked = Array.isArray(run.pull_requests) ? run.pull_requests : [];
+            for (const item of linked) {
+              if (!item || !item.number) continue;
+              try {
+                const { data: cand } = await github.rest.pulls.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  pull_number: item.number,
+                });
+                if (
+                  cand.state === 'open' &&
+                  cand.head &&
+                  cand.head.sha === headSha &&
+                  cand.head.repo &&
+                  String(cand.head.repo.full_name || '').toLowerCase() === headRepoFull.toLowerCase()
+                ) {
+                  targetPr = cand;
+                  break;
+                }
+              } catch (_) {}
+            }
+            if (!targetPr) {
+              const openPrs = await github.paginate(github.rest.pulls.list, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                state: 'open',
+                per_page: 100,
+              });
+              targetPr = openPrs.find(
+                p =>
+                  p.head &&
+                  p.head.sha === headSha &&
+                  p.head.repo &&
+                  String(p.head.repo.full_name || '').toLowerCase() === headRepoFull.toLowerCase()
+              ) || null;
+            }
+            if (!targetPr) {
+              core.info(`No open fork PR matches ${headRepoFull}@${headSha.slice(0, 7)}; skipping.`);
+              return;
+            }
+            core.info(`Matched fork PR #${targetPr.number} (${headRepoFull}@${headSha.slice(0, 7)}).`);
+
+            // 2. Download static-checks-summary artifact for this exact run ID (read as plain text only).
+            const artDir = 'fork_static_artifact';
+            fs.mkdirSync(artDir, { recursive: true });
+            const expectedArt = `static-checks-summary-${targetPr.number}-${run.id}`;
+            const { data: artList } = await github.rest.actions.listWorkflowRunArtifacts({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: run.id,
+              per_page: 30,
+            });
+            const artifact = (artList.artifacts || []).find(a => !a.expired && a.name === expectedArt)
+              || (artList.artifacts || []).find(a => !a.expired && String(a.name || '').startsWith(`static-checks-summary-${targetPr.number}-`));
+            const zipPath = path.join(artDir, 'summary.zip');
+            if (artifact) {
+              try {
+                const dl = await github.rest.actions.downloadArtifact({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  artifact_id: artifact.id,
+                  archive_format: 'zip',
+                });
+                fs.writeFileSync(zipPath, Buffer.from(dl.data));
+              } catch (err) {
+                core.warning(`Could not download artifact ${artifact.name}: ${err.message}`);
+              }
+            }
+
+            // 3. Sanitize summary in-memory from zip and post/update sticky Static Checks comment.
+            const outMdPath = path.join(artDir, 'safe_static_checks.md');
+            const sanArgs = [
+              '.github/scripts/sanitize_static_summary.py',
+              '--workflow-conclusion', String(run.conclusion || 'failure'),
+              '--head-sha', headSha,
+              '--out', outMdPath,
+            ];
+            if (fs.existsSync(zipPath)) sanArgs.push('--artifact-zip', zipPath);
+            execFileSync('python3', sanArgs, { encoding: 'utf8' });
+            const body = fs.readFileSync(outMdPath, 'utf8');
+
+            const marker = '<!-- wspnest-static-checks -->';
+            const shortSha = headSha.slice(0, 7);
+            const shaTag = `<!-- wspnest-sha:${shortSha} -->`;
+            const isBot = (c) => (c.user && String(c.user.login || '').toLowerCase() === 'github-actions[bot]');
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: targetPr.number,
+              per_page: 100,
+            });
+            for (const c of comments) {
+              if (!isBot(c) || !c.body || !c.body.includes(marker)) continue;
+              if (c.body.includes(shaTag)) continue;
+              try {
+                await github.graphql(
+                  `mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { minimizedComment { isMinimized } } }`,
+                  { id: c.node_id }
+                );
+              } catch (_) {}
+            }
+            const existing = comments.find(c => isBot(c) && c.body && c.body.includes(marker) && c.body.includes(shaTag));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: targetPr.number,
+                body,
+              });
+            }
+            core.info(`PR #${targetPr.number}: Static Checks summary comment synced.`);
+
+            // 4. Sync PR labels using trusted default-branch classifier over plain-text GitHub API reads.
+            const classifierPath = '.github/scripts/classify_pr_labels.py';
+            if (fs.existsSync(classifierPath)) {
+              const files = await github.paginate(github.rest.pulls.listFiles, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: targetPr.number,
+                per_page: 100,
+              });
+              const taskIds = new Set();
+              for (const f of files) {
+                const m = /^tasks\/(?!_)([a-z0-9][a-z0-9_-]*)\//.exec(f.filename || '');
+                if (m) taskIds.add(m[1]);
+              }
+              const headOwner = targetPr.head.repo.owner.login;
+              const headRepo = targetPr.head.repo.name;
+              const fetchText = async (filePath) => {
+                try {
+                  const { data } = await github.rest.repos.getContent({ owner: headOwner, repo: headRepo, path: filePath, ref: headSha });
+                  if (data && data.content) return Buffer.from(data.content, 'base64').toString('utf8');
+                } catch (_) {}
+                return '';
+              };
+              const taskCards = {};
+              const taskGenerators = {};
+              for (const tid of taskIds) {
+                taskCards[tid] = await fetchText(`tasks/${tid}/task.yaml`);
+                taskGenerators[tid] = await fetchText(`tasks/${tid}/generate.py`);
+              }
+              const input = JSON.stringify({
+                title: targetPr.title || '',
+                head_ref: (targetPr.head && targetPr.head.ref) || '',
+                files: files.map(f => ({ filename: f.filename, status: f.status })),
+                task_cards: taskCards,
+                task_generators: taskGenerators,
+              });
+              const out = JSON.parse(execFileSync('python3', [classifierPath], { input, encoding: 'utf8' }));
+              const managedNames = new Set(Object.keys(out.managed));
+              const desired = new Set(out.labels);
+              const current = new Set((targetPr.labels || []).map(l => l.name));
+              const toAdd = [...desired].filter(l => !current.has(l));
+              const toRemove = [...current].filter(l => managedNames.has(l) && !desired.has(l));
+              if (toAdd.length > 0) {
+                try {
+                  await github.rest.issues.addLabels({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: targetPr.number,
+                    labels: toAdd,
+                  });
+                } catch (err) {
+                  core.warning(`PR #${targetPr.number}: could not add labels (${err.status || err.message}).`);
+                }
+              }
+              for (const name of toRemove) {
+                try {
+                  await github.rest.issues.removeLabel({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: targetPr.number,
+                    name,
+                  });
+                } catch (err) {
+                  core.warning(`PR #${targetPr.number}: could not remove label ${name} (${err.status || err.message}).`);
+                }
+              }
+              core.info(`PR #${targetPr.number}: labels synced -> [${[...desired].join(', ')}]`);
+            }
+
+            // 5. Request reviewers on ready-for-review fork PRs from default-branch .github/reviewers.yml.
+            if (!targetPr.draft && fs.existsSync('.github/reviewers.yml')) {
+              const rawRev = fs.readFileSync('.github/reviewers.yml', 'utf8');
+              let maxReviewers = 3;
+              const configured = [];
+              for (const line of rawRev.split('\n')) {
+                const stripped = line.replace(/#.*$/, '').trim();
+                const maxMatch = stripped.match(/^max_reviewers\s*:\s*(\d+)$/);
+                if (maxMatch) { maxReviewers = Number(maxMatch[1]); continue; }
+                const itemMatch = stripped.match(/^-\s+([A-Za-z0-9-]+)$/);
+                if (itemMatch) configured.push(itemMatch[1]);
+              }
+              const author = String((targetPr.user && targetPr.user.login) || '').toLowerCase();
+              const existingRev = new Set((targetPr.requested_reviewers || []).map(u => u.login.toLowerCase()));
+              const reviews = await github.paginate(github.rest.pulls.listReviews, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: targetPr.number,
+                per_page: 100,
+              });
+              for (const rev of reviews) {
+                if (rev.user && rev.user.login && rev.user.login.toLowerCase() !== author) {
+                  existingRev.add(rev.user.login.toLowerCase());
+                }
+              }
+              const needed = Math.max(0, maxReviewers - existingRev.size);
+              if (needed > 0) {
+                const eligible = configured.filter(l => l.toLowerCase() !== author && !existingRev.has(l.toLowerCase()));
+                const offset = eligible.length ? ((targetPr.number % eligible.length) + eligible.length) % eligible.length : 0;
+                const rotated = eligible.slice(offset).concat(eligible.slice(0, offset));
+                const selected = rotated.slice(0, needed);
+                if (selected.length > 0) {
+                  try {
+                    await github.rest.pulls.requestReviewers({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      pull_number: targetPr.number,
+                      reviewers: selected,
+                    });
+                    core.info(`PR #${targetPr.number}: requested reviewers -> ${selected.join(', ')}`);
+                  } catch (err) {
+                    core.warning(`PR #${targetPr.number}: reviewer request failed (${err.status || err.message}).`);
+                  }
+                }
+              }
+            }
