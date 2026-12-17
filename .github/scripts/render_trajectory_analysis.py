@@ -338,6 +338,12 @@ def load_analysis_from_search_dirs(search_dirs: list[Path]) -> dict[str, Any] | 
     if not found:
         return None
 
+    # Harbor writes duplicate copies under `<analyze_job>/<trial>/artifacts/analysis.json`.
+    # Prefer canonical non-artifacts files whenever present so trials are never rendered twice.
+    non_artifacts = [p for p in found if p.parent.name != "artifacts"]
+    if non_artifacts:
+        found = non_artifacts
+
     # Sort shallowest first so job-level `<job_dir>/analysis.json` takes precedence when it has trials.
     found.sort(key=lambda p: (len(p.parts), str(p)))
     min_depth = len(found[0].parts)
@@ -354,8 +360,8 @@ def load_analysis_from_search_dirs(search_dirs: list[Path]) -> dict[str, Any] | 
             if len(top.get("trials") or []) > 1 or not deeper:
                 return top
 
-    # Merge all per-trial analysis.json files so multi-episode runs show every trial cleanly.
-    merged_trials: list[dict[str, Any]] = []
+    # Merge per-trial analysis.json files cleanly, deduplicating by trial name (newest mtime wins).
+    by_trial: dict[str, tuple[float, dict[str, Any]]] = {}
     target_files = deeper if deeper else shallow
     for p in sorted(target_files, key=lambda x: str(x)):
         item = parse_analysis_json(p)
@@ -363,12 +369,17 @@ def load_analysis_from_search_dirs(search_dirs: list[Path]) -> dict[str, Any] | 
             continue
         if not cost_str and item.get("cost"):
             cost_str = item["cost"]
-        item_trials = item.get("trials") or []
-        for t in item_trials:
+        mtime = p.stat().st_mtime if p.is_file() else 0.0
+        fallback_name = p.parent.parent.name if p.parent.name == "artifacts" else p.parent.name
+        for t in item.get("trials") or []:
             t_copy = dict(t)
-            if t_copy.get("trial") in ("", "trial"):
-                t_copy["trial"] = p.parent.name
-            merged_trials.append(t_copy)
+            if t_copy.get("trial") in ("", "trial", "artifacts"):
+                t_copy["trial"] = fallback_name
+            tname = str(t_copy["trial"])
+            prev = by_trial.get(tname)
+            if prev is None or mtime >= prev[0]:
+                by_trial[tname] = (mtime, t_copy)
+    merged_trials = [v[1] for _, v in sorted(by_trial.items(), key=lambda kv: kv[0])]
     if merged_trials or job_summary:
         return {"summary": job_summary, "cost": cost_str, "trials": merged_trials}
     return None

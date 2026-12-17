@@ -534,13 +534,15 @@ def test_load_analysis_from_search_dirs_merges_multi_trial_json(tmp_path: Path):
     for ep, rew in (("ep01__aaa", "1.0"), ("ep02__bbb", "0.9")):
         tdir = job_dir / ep
         tdir.mkdir(parents=True)
-        (tdir / "analysis.json").write_text(
-            json.dumps({
-                "summary": f"Solved {ep} with reward {rew}.",
-                "checks": {"verdict": {"outcome": "pass", "explanation": f"GOOD_SUCCESS ({rew})"}},
-            }),
-            encoding="utf-8",
-        )
+        payload = json.dumps({
+            "summary": f"Solved {ep} with reward {rew}.",
+            "checks": {"trial_outcome": {"outcome": "pass", "explanation": f"SOLVED_COMPLIANT ({rew})"}},
+        })
+        (tdir / "analysis.json").write_text(payload, encoding="utf-8")
+        # Harbor also mirrors analysis.json under `<analyze_job>/<trial>/artifacts/analysis.json`
+        art = tmp_path / "jobs" / "analyze_01" / ep / "artifacts"
+        art.mkdir(parents=True)
+        (art / "analysis.json").write_text(payload, encoding="utf-8")
     parsed = analysis_mod.load_analysis_from_search_dirs([tmp_path])
     assert parsed is not None
     assert len(parsed["trials"]) == 2
@@ -548,6 +550,7 @@ def test_load_analysis_from_search_dirs_merges_multi_trial_json(tmp_path: Path):
     assert names == ["ep01__aaa", "ep02__bbb"]
     md = analysis_mod.render_analysis_markdown(parsed, task_id="ci-demo-wsp", mode="eval", head_sha="b9cb806")
     assert "**Trial `ep01__aaa`**" in md and "**Trial `ep02__bbb`**" in md
+    assert "**Trial `artifacts`**" not in md
 
 
 def test_prepare_analysis_rubric_injects_headroom_formulas_and_cheat_context(tmp_path: Path):
