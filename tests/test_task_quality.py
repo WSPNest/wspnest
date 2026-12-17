@@ -314,7 +314,7 @@ class TaskQualityTests(unittest.TestCase):
             self.assertEqual(m_api.call_count, 2)
             patched_body = m_api.call_args_list[0].kwargs["payload"]["body"]
             ping_body = m_api.call_args_list[1].kwargs["payload"]["body"]
-            self.assertIn("⚖️", patched_body)
+            self.assertIn("(Appealed)", patched_body)
             self.assertIn(f"<!-- wspnest-sha:{sha[:7]} -->", ping_body)
             self.assertIn("@atharva-naik", ping_body)
             self.assertIn("@vgtomahawk", ping_body)

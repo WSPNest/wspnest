@@ -899,7 +899,7 @@ def call_judge(
                         "properties": {
                             "id": {"type": "string", "enum": list(rubric.keys())},
                             "verdict": {"type": "string", "enum": ["PASS", "WARN", "FAIL"]},
-                            "reason": {"type": "string", "description": "Concise plain-English explanation under 200 chars citing file/symbol (no @mentions)."},
+                            "reason": {"type": "string", "description": "Clear one-line plain-English explanation (under 240 chars) stating why this check passed, warned, or failed, citing the file or metric (no @mentions)."},
                             "quote": {"type": "string", "description": "Exact verbatim single-line substring (>=8 chars) copied from the snapshot for PASS/FAIL, or empty string for WARN."},
                         },
                         "required": ["id", "verdict", "reason", "quote"],
@@ -988,7 +988,7 @@ def render_review_comment(
     waivers_map = waivers or {}
     appeals_map = appeals or {}
     totals = {"PASS": 0, "WAIVED": 0, "WARN": 0, "FAIL": 0}
-    icon_map = {"PASS": "✅", "WARN": "⚠️", "FAIL": "❌"}
+    badge_map = {"PASS": "✅ Pass", "WARN": "⚠️ Warn", "FAIL": "❌ Fail"}
 
     serialized_reports: list[dict[str, Any]] = []
     sections: list[str] = []
@@ -1006,7 +1006,7 @@ def render_review_comment(
             item_key = f"{task}:{key}"
             waiver = waivers_map.get(item_key)
             appeal = appeals_map.get(item_key)
-            safe_reason = sanitize_cell_text(reason)
+            safe_reason = sanitize_cell_text(reason, max_len=360)
 
             if waiver and verdict != "PASS":
                 t_waived += 1
@@ -1024,10 +1024,10 @@ def render_review_comment(
                 if appeal and verdict != "PASS":
                     a_by = sanitize_cell_text(appeal.get("by", "author"), max_len=60)
                     a_reason = sanitize_cell_text(appeal.get("reason", ""), max_len=180)
-                    cell_icon = f"{icon_map.get(verdict, '⚠️')} ⚖️"
+                    cell_icon = f"{badge_map.get(verdict, '⚠️ Warn')} (Appealed)"
                     cell_note = f"{safe_reason} **Appeal (`{a_by}`):** {a_reason}"
                 else:
-                    cell_icon = icon_map.get(verdict, "⚠️")
+                    cell_icon = badge_map.get(verdict, "⚠️ Warn")
                     cell_note = safe_reason
             rows_md.append(f"| `{key}` | {cell_icon} | {cell_note} |")
 
@@ -1072,17 +1072,15 @@ def render_review_comment(
     if enforce_mode == "blocking":
         heading = "### `/review` Task Quality Check"
         intro = (
-            "Blocking quality check (`WSPNest / task quality`). Merge requires zero unwaived ❌ items: "
-            "fix flagged items and push (or comment `/review`), add a rebuttal under `## Known shortcuts & appeals` "
-            "and comment `/review`, or comment `/appeal <criterion_id> <reason>` so a non-author maintainer can "
-            "review and `/waive <criterion_id> <reason>` false positives."
+            "Automated quality check of this task's spec, verifier, baselines, and isolation (`WSPNest / task quality`).\n"
+            "All checks must pass before merging. To resolve a failed check, push a fix and comment `/review`, "
+            "or comment `/appeal <criterion> <reason>` so a non-author maintainer can `/waive` false positives."
         )
     else:
         heading = "### `/review` Task Quality Check (Advisory)"
         intro = (
-            "Advisory qualitative check for human reviewers (does not block merging on its own). "
-            "Comment `/review` to re-run, `/appeal <criterion_id> <reason>` to flag a false positive, "
-            "or `/waive <criterion_id> <reason>` (non-author reviewer) to record a commit-scoped exception."
+            "Advisory quality check of this task's spec, verifier, baselines, and isolation.\n"
+            "Comment `/review` to re-run, or `/appeal <criterion> <reason>` to flag a false positive for a reviewer."
         )
 
     body = "\n".join([
