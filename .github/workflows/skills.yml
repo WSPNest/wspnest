@@ -1,0 +1,40 @@
+name: Validate Agent Skills
+
+on:
+  pull_request:
+    paths:
+      - "skills/**"
+      - "scripts/validate_skills.py"
+      - "AGENTS.md"
+      - "CLAUDE.md"
+      - "tests/test_skills.py"
+      - ".github/workflows/skills.yml"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-skills:
+    name: Validate Skills
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          pip install pyyaml pytest
+
+      - name: Validate skill structure and links
+        run: |
+          python scripts/validate_skills.py
+          pytest -q tests/test_skills.py
