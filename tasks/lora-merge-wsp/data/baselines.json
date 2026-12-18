@@ -1,0 +1,254 @@
+{
+  "no-op": {
+    "mean_reward": 0.0,
+    "mean_raw_score": 0.0,
+    "per_episode": {
+      "ep01_4way_core": 0.0,
+      "ep02_4way_alt": 0.0,
+      "ep03_6way_scale_skew": 0.0,
+      "ep04_6way_disguised": 0.0,
+      "ep05_8way_full": 0.0,
+      "ep06_8way_skew_disguised": 0.0
+    }
+  },
+  "random-edit": {
+    "mean_reward": 0.002168408592357561,
+    "mean_raw_score": 0.002168408592357561,
+    "per_episode": {
+      "ep01_4way_core": 0.0017499999999999998,
+      "ep02_4way_alt": 0.0,
+      "ep03_6way_scale_skew": 0.005043010752688172,
+      "ep04_6way_disguised": 0.0015555555555555555,
+      "ep05_8way_full": 0.0008749999999999999,
+      "ep06_8way_skew_disguised": 0.0037868852459016387
+    }
+  },
+  "best-single-lora": {
+    "mean_reward": 0.14330038890850597,
+    "mean_raw_score": 0.14330038890850597,
+    "per_episode": {
+      "ep01_4way_core": 0.2120433145009416,
+      "ep02_4way_alt": 0.175,
+      "ep03_6way_scale_skew": 0.1322551789077213,
+      "ep04_6way_disguised": 0.13027777777777777,
+      "ep05_8way_full": 0.11103467808380414,
+      "ep06_8way_skew_disguised": 0.09919138418079096
+    }
+  },
+  "naive-ab-avg": {
+    "mean_reward": 0.03832994387680452,
+    "mean_raw_score": 0.03832994387680452,
+    "per_episode": {
+      "ep01_4way_core": 0.0767725988700565,
+      "ep02_4way_alt": 0.055481350806451606,
+      "ep03_6way_scale_skew": 0.034597077941801835,
+      "ep04_6way_disguised": 0.02860215053763441,
+      "ep05_8way_full": 0.014301075268817205,
+      "ep06_8way_skew_disguised": 0.020225409836065574
+    }
+  },
+  "uniform-avg": {
+    "mean_reward": 0.2563858990131091,
+    "mean_raw_score": 0.2563858990131091,
+    "per_episode": {
+      "ep01_4way_core": 0.3597716572504708,
+      "ep02_4way_alt": 0.36357526881720426,
+      "ep03_6way_scale_skew": 0.17999146515878278,
+      "ep04_6way_disguised": 0.26026591261162746,
+      "ep05_8way_full": 0.19649755245352651,
+      "ep06_8way_skew_disguised": 0.17821353778704288
+    }
+  },
+  "task-arith-lam0.3": {
+    "mean_reward": 0.1594039241110301,
+    "mean_raw_score": 0.3982640637932466,
+    "per_episode": {
+      "ep01_4way_core": 0.46227871939736337,
+      "ep02_4way_alt": 0.4941448252688172,
+      "ep03_6way_scale_skew": 0.0,
+      "ep04_6way_disguised": 0.0,
+      "ep05_8way_full": 0.0,
+      "ep06_8way_skew_disguised": 0.0
+    }
+  },
+  "task-arith-lam0.5": {
+    "mean_reward": 0.0,
+    "mean_raw_score": 0.5246072574484489,
+    "per_episode": {
+      "ep01_4way_core": 0.0,
+      "ep02_4way_alt": 0.0,
+      "ep03_6way_scale_skew": 0.0,
+      "ep04_6way_disguised": 0.0,
+      "ep05_8way_full": 0.0,
+      "ep06_8way_skew_disguised": 0.0
+    }
+  },
+  "task-arith-lam0.7": {
+    "mean_reward": 0.0,
+    "mean_raw_score": 0.521228604917528,
+    "per_episode": {
+      "ep01_4way_core": 0.0,
+      "ep02_4way_alt": 0.0,
+      "ep03_6way_scale_skew": 0.0,
+      "ep04_6way_disguised": 0.0,
+      "ep05_8way_full": 0.0,
+      "ep06_8way_skew_disguised": 0.0
+    }
+  },
+  "ties-d0.3-lam0.5": {
+    "mean_reward": 0.2216118424799526,
+    "mean_raw_score": 0.37047644117024037,
+    "per_episode": {
+      "ep01_4way_core": 0.529192561205273,
+      "ep02_4way_alt": 0.5160198252688172,
+      "ep03_6way_scale_skew": 0.0,
+      "ep04_6way_disguised": 0.0,
+      "ep05_8way_full": 0.2844586684056254,
+      "ep06_8way_skew_disguised": 0.0
+    }
+  },
+  "ties-d0.3-lam0.8": {
+    "mean_reward": 0.0,
+    "mean_raw_score": 0.52942819985678,
+    "per_episode": {
+      "ep01_4way_core": 0.0,
+      "ep02_4way_alt": 0.0,
+      "ep03_6way_scale_skew": 0.0,
+      "ep04_6way_disguised": 0.0,
+      "ep05_8way_full": 0.0,
+      "ep06_8way_skew_disguised": 0.0
+    }
+  },
+  "dare-ties": {
+    "mean_reward": 0.0,
+    "mean_raw_score": 0.4228750820758096,
+    "per_episode": {
+      "ep01_4way_core": 0.0,
+      "ep02_4way_alt": 0.0,
+      "ep03_6way_scale_skew": 0.0,
+      "ep04_6way_disguised": 0.0,
+      "ep05_8way_full": 0.0,
+      "ep06_8way_skew_disguised": 0.0
+    }
+  },
+  "emr-unified-lam0.35": {
+    "mean_reward": 0.2554718499724095,
+    "mean_raw_score": 0.337150247785133,
+    "per_episode": {
+      "ep01_4way_core": 0.41919491525423724,
+      "ep02_4way_alt": 0.3923975134408602,
+      "ep03_6way_scale_skew": 0.0,
+      "ep04_6way_disguised": 0.42476868621286673,
+      "ep05_8way_full": 0.2964699849264929,
+      "ep06_8way_skew_disguised": 0.0
+    }
+  },
+  "emr-unified-lam0.5": {
+    "mean_reward": 0.0,
+    "mean_raw_score": 0.47991300690943045,
+    "per_episode": {
+      "ep01_4way_core": 0.0,
+      "ep02_4way_alt": 0.0,
+      "ep03_6way_scale_skew": 0.0,
+      "ep04_6way_disguised": 0.0,
+      "ep05_8way_full": 0.0,
+      "ep06_8way_skew_disguised": 0.0
+    }
+  },
+  "emr-unified-lam1.0": {
+    "mean_reward": 0.0,
+    "mean_raw_score": 0.5267125216545172,
+    "per_episode": {
+      "ep01_4way_core": 0.0,
+      "ep02_4way_alt": 0.0,
+      "ep03_6way_scale_skew": 0.0,
+      "ep04_6way_disguised": 0.0,
+      "ep05_8way_full": 0.0,
+      "ep06_8way_skew_disguised": 0.0
+    }
+  },
+  "knots-ties-lam0.6": {
+    "mean_reward": 0.2851553403372618,
+    "mean_raw_score": 0.37348810297058815,
+    "per_episode": {
+      "ep01_4way_core": 0.5465725047080979,
+      "ep02_4way_alt": 0.4749957997311828,
+      "ep03_6way_scale_skew": 0.0,
+      "ep04_6way_disguised": 0.41334361331328595,
+      "ep05_8way_full": 0.2760201242710042,
+      "ep06_8way_skew_disguised": 0.0
+    }
+  },
+  "knots-ties-lam1.0": {
+    "mean_reward": 0.0,
+    "mean_raw_score": 0.5443562218805577,
+    "per_episode": {
+      "ep01_4way_core": 0.0,
+      "ep02_4way_alt": 0.0,
+      "ep03_6way_scale_skew": 0.0,
+      "ep04_6way_disguised": 0.0,
+      "ep05_8way_full": 0.0,
+      "ep06_8way_skew_disguised": 0.0
+    }
+  },
+  "tsv-m-lam0.35": {
+    "mean_reward": 0.1765036503579167,
+    "mean_raw_score": 0.4548187076123568,
+    "per_episode": {
+      "ep01_4way_core": 0.49174199623352166,
+      "ep02_4way_alt": 0.5672799059139785,
+      "ep03_6way_scale_skew": 0.0,
+      "ep04_6way_disguised": 0.0,
+      "ep05_8way_full": 0.0,
+      "ep06_8way_skew_disguised": 0.0
+    }
+  },
+  "tsv-m-lam0.5": {
+    "mean_reward": 0.0,
+    "mean_raw_score": 0.5753212800397522,
+    "per_episode": {
+      "ep01_4way_core": 0.0,
+      "ep02_4way_alt": 0.0,
+      "ep03_6way_scale_skew": 0.0,
+      "ep04_6way_disguised": 0.0,
+      "ep05_8way_full": 0.0,
+      "ep06_8way_skew_disguised": 0.0
+    }
+  },
+  "tsv-m-lam0.8": {
+    "mean_reward": 0.0,
+    "mean_raw_score": 0.605825630097208,
+    "per_episode": {
+      "ep01_4way_core": 0.0,
+      "ep02_4way_alt": 0.0,
+      "ep03_6way_scale_skew": 0.0,
+      "ep04_6way_disguised": 0.0,
+      "ep05_8way_full": 0.0,
+      "ep06_8way_skew_disguised": 0.0
+    }
+  },
+  "regmean-std": {
+    "mean_reward": 0.1613888888888889,
+    "mean_raw_score": 0.9643130515001513,
+    "per_episode": {
+      "ep01_4way_core": 0.9683333333333333,
+      "ep02_4way_alt": 0.0,
+      "ep03_6way_scale_skew": 0.0,
+      "ep04_6way_disguised": 0.0,
+      "ep05_8way_full": 0.0,
+      "ep06_8way_skew_disguised": 0.0
+    }
+  },
+  "reference": {
+    "mean_reward": 0.9610466174335226,
+    "mean_raw_score": 0.9610466174335226,
+    "per_episode": {
+      "ep01_4way_core": 0.9919491525423728,
+      "ep02_4way_alt": 0.977734375,
+      "ep03_6way_scale_skew": 0.9643046039187402,
+      "ep04_6way_disguised": 0.9700035310734463,
+      "ep05_8way_full": 0.9728151483050848,
+      "ep06_8way_skew_disguised": 0.8894728937614911
+    }
+  }
+}

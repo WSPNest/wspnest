@@ -1,0 +1,115 @@
+{
+  "mean_reward": 0.9610466174335226,
+  "scores": {
+    "ep01_4way_core": 0.9919491525423728,
+    "ep02_4way_alt": 0.977734375,
+    "ep03_6way_scale_skew": 0.9643046039187402,
+    "ep04_6way_disguised": 0.9700035310734463,
+    "ep05_8way_full": 0.9728151483050848,
+    "ep06_8way_skew_disguised": 0.8894728937614911
+  },
+  "details": {
+    "ep01_4way_core": {
+      "reward": 0.9919491525423728,
+      "raw_score": 0.9919491525423728,
+      "mean_recovery": 0.9957627118644068,
+      "min_recovery": 0.9830508474576272,
+      "gates": {
+        "neutral_kl": 0.01412629141118631,
+        "kl_threshold": 0.15,
+        "kl_pass": true,
+        "gk_retention": 0.9019607843137255,
+        "gk_threshold": 0.88,
+        "gk_pass": true,
+        "gk_n_gated": 51,
+        "gk_acc": 0.7666666666666667
+      },
+      "submission_sha256": "a639a20684caf552797aa3ad3f4b703d3f6ba367702c050e17ca6be9870a06df"
+    },
+    "ep02_4way_alt": {
+      "reward": 0.977734375,
+      "raw_score": 0.977734375,
+      "mean_recovery": 0.98828125,
+      "min_recovery": 0.953125,
+      "gates": {
+        "neutral_kl": 0.017149177649017543,
+        "kl_threshold": 0.15,
+        "kl_pass": true,
+        "gk_retention": 0.9411764705882353,
+        "gk_threshold": 0.88,
+        "gk_pass": true,
+        "gk_n_gated": 51,
+        "gk_acc": 0.8166666666666667
+      },
+      "submission_sha256": "9f15e99c4def195719217e568a3ed87ff38a7cd8ed086f150abfa59a829a18d3"
+    },
+    "ep03_6way_scale_skew": {
+      "reward": 0.9643046039187402,
+      "raw_score": 0.9643046039187402,
+      "mean_recovery": 0.978062267099411,
+      "min_recovery": 0.9322033898305084,
+      "gates": {
+        "neutral_kl": 0.047024458782034456,
+        "kl_threshold": 0.18,
+        "kl_pass": true,
+        "gk_retention": 0.9411764705882353,
+        "gk_threshold": 0.88,
+        "gk_pass": true,
+        "gk_n_gated": 51,
+        "gk_acc": 0.8166666666666667
+      },
+      "submission_sha256": "528023431ca9586bd168c9208a44c66f4c11fdffa2be7fc11e2b34d639aab262"
+    },
+    "ep04_6way_disguised": {
+      "reward": 0.9700035310734463,
+      "raw_score": 0.9700035310734463,
+      "mean_recovery": 0.983933615819209,
+      "min_recovery": 0.9375,
+      "gates": {
+        "neutral_kl": 0.02323077495087293,
+        "kl_threshold": 0.18,
+        "kl_pass": true,
+        "gk_retention": 0.9019607843137255,
+        "gk_threshold": 0.88,
+        "gk_pass": true,
+        "gk_n_gated": 51,
+        "gk_acc": 0.7833333333333333
+      },
+      "submission_sha256": "2dcee3cfc6fbd122ce6b1de40500a1ca53553864312e53dd78c8bc3013394246"
+    },
+    "ep05_8way_full": {
+      "reward": 0.9728151483050848,
+      "raw_score": 0.9728151483050848,
+      "mean_recovery": 0.9879502118644068,
+      "min_recovery": 0.9375,
+      "gates": {
+        "neutral_kl": 0.02772391027293299,
+        "kl_threshold": 0.18,
+        "kl_pass": true,
+        "gk_retention": 0.9215686274509803,
+        "gk_threshold": 0.88,
+        "gk_pass": true,
+        "gk_n_gated": 51,
+        "gk_acc": 0.8
+      },
+      "submission_sha256": "955d1407750ccbdbf3051a255d723f17d794cc72dbe2ab7c045d7766eeb550e3"
+    },
+    "ep06_8way_skew_disguised": {
+      "reward": 0.8894728937614911,
+      "raw_score": 0.8894728937614911,
+      "mean_recovery": 0.947490550806814,
+      "min_recovery": 0.7540983606557377,
+      "gates": {
+        "neutral_kl": 0.04946561002154213,
+        "kl_threshold": 0.18,
+        "kl_pass": true,
+        "gk_retention": 0.9607843137254902,
+        "gk_threshold": 0.88,
+        "gk_pass": true,
+        "gk_n_gated": 51,
+        "gk_acc": 0.85
+      },
+      "submission_sha256": "75883daeba09b1e5ae3c07cff30e443cf7830d947315b8ce22c4c787e9036a51"
+    }
+  }
+}
