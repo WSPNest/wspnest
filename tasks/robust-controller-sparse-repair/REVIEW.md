@@ -41,7 +41,7 @@ python "$task/train_reference.py" --output-dir /tmp/rc-training
 ```
 
 The standalone runner evaluates the unchanged network and the best of 32 random
-eight-scalar edits chosen on development items. The committed [per-instance receipt](data/baseline-summary.json) contains all 117-control measurements, sample sizes and replay counts. The compact `baselines.py` reproduces the source and random-edit controls. The extended control implementations remain author-side archival evidence and are not required to run the contribution checks.
+eight-scalar edits chosen on development items. The table below records the 117-control aggregate measurements, sample sizes and replay counts. The compact `baselines.py` reproduces the source and random-edit controls. The extended control implementations and per-instance panel receipt remain author-side archival evidence and are not required to run the contribution checks.
 
 ## Interpreting the controls
 
