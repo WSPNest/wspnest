@@ -77,4 +77,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           JUDGE_MODEL: ${{ vars.WSPNEST_JUDGE_MODEL || 'claude-sonnet-5-5' }}
           QUALITY_ENFORCE: ${{ vars.WSPNEST_QUALITY_ENFORCE || 'blocking' }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.VARUN_WSPNEST_ANTHROPIC_API_KEY }}

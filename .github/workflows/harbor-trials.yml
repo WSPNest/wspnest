@@ -806,7 +806,7 @@ jobs:
           N_CONCURRENT: ${{ needs.parse-command.outputs.n_concurrent }}
           AGENT: ${{ needs.parse-command.outputs.agent }}
           MODEL: ${{ needs.parse-command.outputs.model }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.VARUN_WSPNEST_ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -885,7 +885,7 @@ jobs:
           AGENT: ${{ needs.parse-command.outputs.agent }}
           MODEL: ${{ needs.parse-command.outputs.model }}
           HEAD_SHA: ${{ needs.parse-command.outputs.head_sha }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.VARUN_WSPNEST_ANTHROPIC_API_KEY }}
           ANALYZE_MODEL: ${{ needs.parse-command.outputs.analyze_model }}
         run: |
           set -euo pipefail
@@ -1220,7 +1220,7 @@ jobs:
           SOURCE_MODE: ${{ steps.fetch.outputs.source_mode }}
           MODEL: ${{ needs.parse-command.outputs.analyze_model }}
           HEAD_SHA: ${{ needs.parse-command.outputs.head_sha }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.VARUN_WSPNEST_ANTHROPIC_API_KEY }}
         run: |
           set -euo pipefail
           JOB_LOG=$(find ci_analyze -maxdepth 5 -name job.log 2>/dev/null | head -n 1 || true)
