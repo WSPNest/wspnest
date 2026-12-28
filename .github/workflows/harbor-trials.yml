@@ -55,6 +55,7 @@ on:
 permissions:
   actions: read
   contents: read
+  issues: write
   pull-requests: write
 
 jobs:
@@ -89,6 +90,7 @@ jobs:
       short_sha: ${{ steps.parse.outputs.short_sha }}
       analyze_target: ${{ steps.parse.outputs.analyze_target }}
       is_fork: ${{ steps.parse.outputs.is_fork }}
+      fork_sha_approved: ${{ steps.parse.outputs.fork_sha_approved }}
     steps:
       - name: Checkout trusted default branch for reviewer & run-default config
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -114,9 +116,10 @@ jobs:
             const K_RE = /^[1-9][0-9]?$/;
             const AGENT_RE = /^[a-zA-Z0-9._:/-]{1,128}$/;
             const MODEL_RE = /^[a-zA-Z0-9._:/-]{1,128}$/;
+            const SHA_RE = /^[0-9a-f]{7,40}$/i;
             const ALLOWED_MODES = new Set(['nop', 'oracle', 'baselines', 'cheat', 'eval', 'analyze']);
             const ALLOWED_ENVS = new Set(['docker', 'modal']);
-            const ALLOWED_OPT_KEYS = new Set(['task', 'variant', 'split', 'limit', 'k', 'agent', 'model', 'env', 'target', 'n', 'concurrency']);
+            const ALLOWED_OPT_KEYS = new Set(['task', 'variant', 'split', 'limit', 'k', 'agent', 'model', 'env', 'target', 'n', 'concurrency', 'sha']);
 
             async function failWithReply(prNum, message) {
               if (prNum) {
@@ -214,6 +217,7 @@ jobs:
             let mode = '', taskId = '', variant = '', split = '', limit = cfgDefaults.limit, kAttempts = '1';
             let nConcurrent = '', agent = cfgDefaults.agent, model = '', prNumber = '', envBackend = defaultEnv;
             let headRepo = baseRepo, headSha = context.sha, isFork = false, analyzeTarget = '';
+            let pinnedSha = '', forkShaApproved = false, actorIsMaintainer = false;
 
             if (context.eventName === 'workflow_dispatch') {
               const inp = context.payload.inputs || {};
@@ -299,6 +303,7 @@ jobs:
               envBackend = String(opts.env || defaultEnv).trim();
 
               const isMaintainer = reviewers.has(commenter);
+              actorIsMaintainer = isMaintainer;
               const isCollaborator = ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(assoc);
               const isFreeCpu = (mode === 'nop' || mode === 'oracle' || mode === 'baselines') && envBackend === 'docker';
 
@@ -317,7 +322,7 @@ jobs:
 
               if (unknownTokens.length > 0) {
                 const aliasList = Object.keys(modelAliases).sort().join(', ');
-                await failWithReply(prNum, `Unrecognized argument(s): ${unknownTokens.map(t => '`' + t + '`').join(', ')}. Valid model aliases: \`${aliasList}\`; valid options: \`task=\`, \`k=\`, \`limit=\`, \`variant=\`, \`split=\`, \`agent=\`, \`n=\`, \`gpu\`.`);
+                await failWithReply(prNum, `Unrecognized argument(s): ${unknownTokens.map(t => '`' + t + '`').join(', ')}. Valid model aliases: \`${aliasList}\`; valid options: \`task=\`, \`k=\`, \`limit=\`, \`variant=\`, \`split=\`, \`agent=\`, \`n=\`, \`sha=\`, \`gpu\`.`);
                 return;
               }
 
@@ -360,6 +365,18 @@ jobs:
                 : ((mode === 'eval' || mode === 'cheat') ? resolveModel(opts.model, process.env.DEFAULT_EVAL_MODEL || cfgDefaults.model) : '');
               prNumber = String(prNum);
               analyzeTarget = String(opts.target || '').trim().toLowerCase();
+              pinnedSha = String(opts.sha || '').trim().toLowerCase();
+            }
+
+            if (pinnedSha) {
+              if (!SHA_RE.test(pinnedSha)) {
+                await failWithReply(prNumber, `Invalid \`sha=\` value: \`${pinnedSha}\`. Pass at least 7 hex characters of the reviewed commit SHA.`);
+                return;
+              }
+              if (!headSha || !headSha.toLowerCase().startsWith(pinnedSha)) {
+                await failWithReply(prNumber, `Pinned \`sha=${pinnedSha}\` does not match current PR head \`${(headSha || '').slice(0, 7)}\`. Inspect the latest commit diff before re-running.`);
+                return;
+              }
             }
 
             if (!ALLOWED_MODES.has(mode)) {
@@ -407,6 +424,18 @@ jobs:
             }
 
             const needsPaid = (mode === 'cheat' || mode === 'eval' || mode === 'analyze' || envBackend === 'modal');
+            if (isFork && needsPaid) {
+              if (!actorIsMaintainer || !pinnedSha) {
+                const shortHead = (headSha || '').slice(0, 7);
+                const modelHint = (mode === 'eval' || mode === 'cheat') ? ' sonnet' : '';
+                await failWithReply(
+                  prNumber,
+                  `External fork PR (\`${headRepo}\` @ \`${shortHead}\`): inspect the PR diff first, then re-run pinned to the exact reviewed commit SHA:\n\`/${mode}${modelHint} sha=${shortHead}\``
+                );
+                return;
+              }
+              forkShaApproved = true;
+            }
             core.setOutput('mode', mode);
             core.setOutput('task_id', taskId);
             core.setOutput('env_backend', envBackend);
@@ -425,6 +454,7 @@ jobs:
             core.setOutput('short_sha', headSha ? headSha.slice(0, 7) : 'manual');
             core.setOutput('analyze_target', (analyzeTarget === 'cheat' || analyzeTarget === 'eval') ? analyzeTarget : '');
             core.setOutput('is_fork', String(isFork));
+            core.setOutput('fork_sha_approved', String(forkShaApproved));
 
   # Job 1: Free CPU verification (/nop, /oracle, /baselines on docker).
   # Zero write permissions on this job so untrusted PR code can never touch GITHUB_TOKEN.
@@ -681,10 +711,10 @@ jobs:
       group: harbor-pr${{ needs.parse-command.outputs.pr_number || '0' }}-${{ needs.parse-command.outputs.mode }}-${{ needs.parse-command.outputs.task_id }}
       cancel-in-progress: false
     steps:
-      - name: Reject secret-bearing trials on untrusted fork PRs
-        if: needs.parse-command.outputs.is_fork == 'true'
+      - name: Reject unpinned secret-bearing trials on external fork PRs
+        if: needs.parse-command.outputs.is_fork == 'true' && needs.parse-command.outputs.fork_sha_approved != 'true'
         run: |
-          echo "::error::Paid agent/GPU trials cannot access repository secrets on untrusted fork PRs."
+          echo "::error::Paid agent/GPU trials on external fork PRs require an explicit maintainer sha=<short-sha> pin."
           exit 1
 
       - name: Checkout immutable target commit
@@ -1151,10 +1181,10 @@ jobs:
       group: harbor-pr${{ needs.parse-command.outputs.pr_number || '0' }}-analyze-${{ needs.parse-command.outputs.task_id }}
       cancel-in-progress: false
     steps:
-      - name: Reject secret-bearing analysis on untrusted fork PRs
-        if: needs.parse-command.outputs.is_fork == 'true'
+      - name: Reject unpinned secret-bearing analysis on external fork PRs
+        if: needs.parse-command.outputs.is_fork == 'true' && needs.parse-command.outputs.fork_sha_approved != 'true'
         run: |
-          echo "::error::/analyze cannot access API keys on untrusted fork PRs."
+          echo "::error::/analyze on external fork PRs requires an explicit maintainer sha=<short-sha> pin."
           exit 1
 
       - name: Checkout trusted default branch ONLY

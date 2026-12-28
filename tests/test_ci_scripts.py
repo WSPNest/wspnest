@@ -889,3 +889,12 @@ def test_ci_workflows_collapse_stale_wspnest_bot_comments_with_issues_write():
     # Harbor Trials comment-posting jobs declare issues: write and log minimize errors
     assert trials_wf.count("issues: write") >= 3
     assert "Could not minimize outdated comment" in trials_wf
+
+
+def test_harbor_trials_requires_sha_pin_for_maintainer_fork_pr_trials():
+    trials_wf = (ROOT / ".github" / "workflows" / "harbor-trials.yml").read_text(encoding="utf-8")
+    assert "fork_sha_approved" in trials_wf
+    assert "SHA_RE = /^[0-9a-f]{7,40}$/i" in trials_wf
+    assert "headSha.toLowerCase().startsWith(pinnedSha)" in trials_wf
+    assert "needs.parse-command.outputs.is_fork == 'true' && needs.parse-command.outputs.fork_sha_approved != 'true'" in trials_wf
+    assert trials_wf.count("fork_sha_approved != 'true'") == 2

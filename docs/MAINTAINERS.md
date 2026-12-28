@@ -65,7 +65,11 @@ To stay compatible with GitHub's public-repository `pull_request_target` restric
 For an external fork PR:
 1. Inspect the PR diff first and click **Approve and run** on `Static Checks & Tests` (`Fork PR Sync` then posts the `Static Checks` comment, syncs labels, and requests reviewers automatically).
 2. Comment `/review` on the PR to run `Task Quality Check` safely from `main` (it reads PR files over the GitHub API and never executes PR code).
-3. Once the code is audited, run `/nop`, `/oracle`, `/baselines`, `/cheat`, and `/eval` normally via PR comments.
+3. Run `/nop`, `/oracle`, and `/baselines` normally via PR comments (free CPU, zero secrets).
+4. Once you have audited the fork PR diff at commit `<short-sha>`, run secret-bearing trials pinned to that exact reviewed commit SHA so a later fork push cannot race your approval, for example:
+   - `/cheat sonnet sha=<short-sha>`
+   - `/eval sonnet limit=2 k=1 sha=<short-sha>`
+   - `/analyze eval sha=<short-sha>`
 
 ## Repository Settings and Branch Protection
 
