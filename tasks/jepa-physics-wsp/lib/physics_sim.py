@@ -1,40 +1,58 @@
-"""Deterministic 2D particle physics simulator and observation encoder for jepa-physics-wsp.
+"""Deterministic 2D nonlinear particle physics simulator and swirl-twisted sensor encoder.
 
-State:   s_t = (x, y, vx, vy) in R^4 inside a square box [-L, L]^2 (L = 2.0 m)
+State:   s_t = (x, y, vx, vy) in R^4 inside a square chamber [-L, L]^2 (L = 2.0 m)
 Action:  a_t = (ax_cmd, ay_cmd) in [-1, 1]^2 (2D thruster command)
-Obs:     o_t = Q_obs @ raw_features(s_t) in R^16, where Q_obs is a fixed orthogonal 16x16 matrix.
+Obs:     o_t = Q_obs @ raw_nonlinear_features(s_t) in R^16, where `raw_nonlinear_features`
+         applies a smooth global swirl diffeomorphism + nonlinear sensor bank (trigonometric,
+         hyperbolic, angular momentum, kinetic energy) rotated by fixed orthogonal `Q_obs`.
+         This keeps the state->obs map C^infty smooth and globally invertible while strongly
+         breaking linear least-squares inversion in state/latent space.
 
-All dynamics use exact float32 symplectic Euler integration so both linear dynamics shifts
-(gravity, drag, thruster gain, Coriolis) and nonlinear regime shifts (spatially sheltered
-crosswind, elastic/inelastic 4-wall restitution) have clean closed-form analytical structure.
+Supports nonlinear, state-dependent, and compositional multi-regime physics:
+  - Uniform gravity (gravity_x, gravity_y)
+  - Linear viscous drag (drag_x, drag_y)
+  - Nonlinear quadratic aerodynamic drag (-quad_drag * ||v|| * v, optionally above y threshold)
+  - Action gains & cross-axis thruster coupling (action_gain_x/y, action_cross_xy/yx)
+  - Spatially bounded force field / wind channel (y > wind_y_threshold & x in [wind_x_min, wind_x_max])
+  - Inhomogeneous perpendicular magnetic / Coriolis Lorentz field B_z(y) = (coriolis + mag_grad * y) * I[y > mag_y_threshold]
+  - Anisotropic 4-wall restitution (wall_restitution_x on x = +/-L, wall_restitution_y on y = +/-L)
 """
 from __future__ import annotations
 
 import copy
-import math
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional
 
 import torch
 
 OBS_DIM = 16
 STATE_DIM = 4
 ACTION_DIM = 2
-OBS_PROJ_SEED = 20260101
+OBS_PROJ_SEED = 20260201
 
 BASE_PHYSICS: Dict[str, float] = {
     "dt": 0.1,
     "box_half": 2.0,
     "gravity_x": 0.0,
-    "gravity_y": -1.0,
-    "drag_x": 0.2,
-    "drag_y": 0.2,
+    "gravity_y": -0.8,
+    "drag_x": 0.20,
+    "drag_y": 0.20,
+    "quad_drag_x": 0.0,
+    "quad_drag_y": 0.0,
+    "quad_drag_y_threshold": -10.0,
     "action_gain_x": 1.0,
     "action_gain_y": 1.0,
+    "action_cross_xy": 0.0,
+    "action_cross_yx": 0.0,
     "wind_x": 0.0,
     "wind_y": 0.0,
     "wind_y_threshold": 0.0,
-    "wall_restitution": 0.9,
+    "wind_x_min": -10.0,
+    "wind_x_max": 10.0,
     "coriolis": 0.0,
+    "mag_grad": 0.0,
+    "mag_y_threshold": -10.0,
+    "wall_restitution_x": 0.90,
+    "wall_restitution_y": 0.90,
 }
 
 
@@ -53,7 +71,6 @@ def make_obs_projection(seed: int = OBS_PROJ_SEED) -> torch.Tensor:
     g = torch.Generator(device="cpu").manual_seed(int(seed))
     mat = torch.randn((OBS_DIM, OBS_DIM), generator=g, dtype=torch.float64)
     q, r = torch.linalg.qr(mat)
-    # Canonicalize column signs so Q is identical across BLAS/LAPACK implementations
     signs = torch.sign(torch.diag(r))
     signs = torch.where(signs == 0, torch.ones_like(signs), signs)
     q = q * signs.unsqueeze(0)
@@ -61,34 +78,50 @@ def make_obs_projection(seed: int = OBS_PROJ_SEED) -> torch.Tensor:
 
 
 def states_to_raw_features(states: torch.Tensor) -> torch.Tensor:
-    """Map physical states [..., 4] = (x, y, vx, vy) to 16-D sensor features before Q_obs.
+    """Map physical states [..., 4] = (x, y, vx, vy) to 16-D nonlinear sensor features.
 
-    Uses only physical state components and fixed nominal sensor baseline constants
-    (mass=1.0, nominal drag=0.2, nominal g=-1.0, box_half=2.0) — NEVER encodes new-physics
-    parameters so observations cannot leak hidden physics shifts.
+    Applies a smooth global swirl diffeomorphism rotating position and velocity frames by
+    state-dependent angles alpha(x, y) and beta(x, y, vx, vy) plus trigonometric, hyperbolic,
+    angular-momentum, and quadratic energy channels. Purely a function of physical state s_t
+    (NEVER encodes any physics parameter).
     """
     x = states[..., 0]
     y = states[..., 1]
     vx = states[..., 2]
     vy = states[..., 3]
-    ones = torch.ones_like(x)
+
+    r = torch.sqrt(x * x + y * y + 0.25)
+    alpha = 0.85 * r + 0.65 * x - 0.55 * y
+    ca = torch.cos(alpha)
+    sa = torch.sin(alpha)
+    ux = x * ca - y * sa
+    uy = x * sa + y * ca
+    uvx = vx * ca - vy * sa
+    uvy = vx * sa + vy * ca
+
+    beta = 0.55 * (vx - vy) + 0.50 * r
+    cb = torch.cos(beta)
+    sb = torch.sin(beta)
+    wx = ux * cb - uvy * sb
+    wy = uy * cb + uvx * sb
+
     feats = [
-        x,
-        y,
-        vx,
-        vy,
-        0.5 * (x + y),
-        0.5 * (x - y),
-        0.5 * (vx + vy),
-        0.5 * (vx - vy),
-        0.3 * x + 0.2 * vx,
-        0.3 * y + 0.2 * vy,
-        0.2 * (x - vy),
-        0.2 * (y + vx),
-        1.0 * ones,    # nominal particle mass indicator
-        0.2 * ones,    # nominal drag indicator
-        -1.0 * ones,   # nominal gravity indicator
-        2.0 * ones,    # box half-width indicator (stabilizes LayerNorm radial scale)
+        torch.sin(1.25 * ux),
+        torch.cos(1.25 * ux),
+        torch.sin(1.25 * uy),
+        torch.cos(1.25 * uy),
+        0.50 * ux,
+        0.50 * uy,
+        torch.tanh(0.65 * uvx),
+        torch.tanh(0.65 * uvy),
+        0.45 * wx,
+        0.45 * wy,
+        0.35 * (ux * uvy - uy * uvx),
+        0.35 * (ux * uvx + uy * uvy),
+        0.30 * (x * x - y * y),
+        0.45 * (x * y),
+        0.25 * (vx * vx + vy * vy) - 0.50,
+        0.35 * torch.sin(0.85 * (vx + vy) + 0.60 * r),
     ]
     return torch.stack(feats, dim=-1)
 
@@ -99,7 +132,7 @@ def states_to_obs(
     noise_std: float = 0.0,
     generator: Optional[torch.Generator] = None,
 ) -> torch.Tensor:
-    """Project physical states [..., 4] into R^16 observations via fixed orthogonal Q_obs."""
+    """Project physical states [..., 4] into R^16 nonlinear observations via orthogonal Q_obs."""
     if q_obs is None:
         q_obs = make_obs_projection()
     q_obs = q_obs.to(device=states.device, dtype=states.dtype)
@@ -116,28 +149,9 @@ def step_physics(
     actions: torch.Tensor,
     physics: Dict[str, float],
 ) -> torch.Tensor:
-    """Single symplectic Euler physics step with conditional crosswind and 4-wall reflection.
-
-    Args:
-        states:  [..., 4] tensor (x, y, vx, vy)
-        actions: [..., 2] tensor (ax_cmd, ay_cmd)
-        physics: dict with BASE_PHYSICS keys
-    Returns:
-        next_states: [..., 4] tensor
-    """
+    """Single symplectic Euler physics step with nonlinear drag, bounded wind, Lorentz field, and anisotropic walls."""
     dt = float(physics["dt"])
     half = float(physics["box_half"])
-    gx = float(physics["gravity_x"])
-    gy = float(physics["gravity_y"])
-    dx = float(physics["drag_x"])
-    dy = float(physics["drag_y"])
-    kx = float(physics["action_gain_x"])
-    ky = float(physics["action_gain_y"])
-    wx = float(physics["wind_x"])
-    wy = float(physics["wind_y"])
-    w_thresh = float(physics["wind_y_threshold"])
-    rest = float(physics["wall_restitution"])
-    cor = float(physics["coriolis"])
 
     x = states[..., 0]
     y = states[..., 1]
@@ -146,30 +160,56 @@ def step_physics(
     ax_cmd = actions[..., 0]
     ay_cmd = actions[..., 1]
 
-    wind_mask = (y > w_thresh).to(states.dtype)
-    acc_x = gx - dx * vx + kx * ax_cmd + wx * wind_mask - cor * vy
-    acc_y = gy - dy * vy + ky * ay_cmd + wy * wind_mask + cor * vx
+    speed = torch.sqrt(vx * vx + vy * vy + 1e-12)
+    wind_mask = (
+        (y > float(physics["wind_y_threshold"]))
+        & (x >= float(physics["wind_x_min"]))
+        & (x <= float(physics["wind_x_max"]))
+    ).to(states.dtype)
+    qdrag_mask = (y > float(physics["quad_drag_y_threshold"])).to(states.dtype)
+    mag_mask = (y > float(physics["mag_y_threshold"])).to(states.dtype)
+    bz = (float(physics["coriolis"]) + float(physics["mag_grad"]) * y) * mag_mask
+
+    acc_x = (
+        float(physics["gravity_x"])
+        - float(physics["drag_x"]) * vx
+        - float(physics["quad_drag_x"]) * qdrag_mask * speed * vx
+        + float(physics["action_gain_x"]) * ax_cmd
+        + float(physics["action_cross_xy"]) * ay_cmd
+        + float(physics["wind_x"]) * wind_mask
+        - bz * vy
+    )
+    acc_y = (
+        float(physics["gravity_y"])
+        - float(physics["drag_y"]) * vy
+        - float(physics["quad_drag_y"]) * qdrag_mask * speed * vy
+        + float(physics["action_gain_y"]) * ay_cmd
+        + float(physics["action_cross_yx"]) * ax_cmd
+        + float(physics["wind_y"]) * wind_mask
+        + bz * vx
+    )
 
     vx_next = vx + dt * acc_x
     vy_next = vy + dt * acc_y
     x_next = x + dt * vx_next
     y_next = y + dt * vy_next
 
-    # 4-wall reflection: symmetric position mirror at wall plane, normal velocity scaled by -restitution
+    rx = float(physics["wall_restitution_x"])
+    ry = float(physics["wall_restitution_y"])
     hit_right = x_next > half
     hit_left = x_next < -half
     hit_top = y_next > half
     hit_bottom = y_next < -half
 
     x_next = torch.where(hit_right, 2.0 * half - x_next, x_next)
-    vx_next = torch.where(hit_right, -rest * vx_next, vx_next)
+    vx_next = torch.where(hit_right, -rx * vx_next, vx_next)
     x_next = torch.where(hit_left, -2.0 * half - x_next, x_next)
-    vx_next = torch.where(hit_left, -rest * vx_next, vx_next)
+    vx_next = torch.where(hit_left, -rx * vx_next, vx_next)
 
     y_next = torch.where(hit_top, 2.0 * half - y_next, y_next)
-    vy_next = torch.where(hit_top, -rest * vy_next, vy_next)
+    vy_next = torch.where(hit_top, -ry * vy_next, vy_next)
     y_next = torch.where(hit_bottom, -2.0 * half - y_next, y_next)
-    vy_next = torch.where(hit_bottom, -rest * vy_next, vy_next)
+    vy_next = torch.where(hit_bottom, -ry * vy_next, vy_next)
 
     x_next = torch.clamp(x_next, -half, half)
     y_next = torch.clamp(y_next, -half, half)
@@ -181,10 +221,7 @@ def rollout_physics(
     actions: torch.Tensor,
     physics: Dict[str, float],
 ) -> torch.Tensor:
-    """Roll out `H` steps from `init_states [N, 4]` under `actions [N, H, 2]`.
-
-    Returns `states [N, H+1, 4]` where `states[:, 0] == init_states`.
-    """
+    """Roll out `H` steps from `init_states [N, 4]` under `actions [N, H, 2]`."""
     seq = [init_states]
     cur = init_states
     horizon = actions.shape[1]
@@ -206,244 +243,258 @@ def sample_regime_trajectories(
     seed: int,
     alt_physics: Optional[Dict[str, float]] = None,
 ) -> Dict[str, torch.Tensor]:
-    """Deterministically sample `n` trajectories in a specified physical regime.
-
-    Supported regimes:
-      - "free_flight": interior trajectories staying inside [-1.65, 1.65]^2 (no wall bounces)
-        under both `physics` and optional `alt_physics`.
-      - "upper_half_wind": stays in y >= 0.15 and |x|, |y| <= 1.75 (wind active).
-      - "lower_half_sheltered": stays in y <= -0.15 and |x|, |y| <= 1.75 (wind sheltered).
-      - "upper_threshold_wind": stays in y >= wind_y_threshold + 0.15 and |x|, |y| <= 1.75.
-      - "lower_threshold_sheltered": stays in y <= wind_y_threshold - 0.15 and |x|, |y| <= 1.75.
-      - "active_x_flight": interior free-flight with |vx_0| >= 0.6 and active |ax_cmd| >= 0.45.
-      - "active_y_flight": interior free-flight with |vy_0| >= 0.6 and active |ay_cmd| >= 0.45.
-      - "vertical_only": pure vertical motion (vx_0 = 0, ax_cmd = 0), stays interior.
-      - "horizontal_only": pure horizontal motion with vy_0 = 0, ay_cmd = 0 (for y-axis guard).
-      - "wall_bounce": balanced across all 4 walls; guaranteed clean wall impact (penetration >= 0.025)
-        within steps 1..2 and stays inside box thereafter.
-      - "mixed_old_reference": 65% interior free-flight + 35% 4-wall bounces (for JEPA training &
-        old-physics reference rollouts).
-      - "paired_action_diff": returns paired trajectories sharing `init_states` with distinct
-        action sequences `actions_a` and `actions_b`, both strictly free-flight (exact gravity-
-        invariant guard regime).
-    """
+    """Deterministically sample `n` H-step trajectories in a specified physical regime."""
     g = torch.Generator(device="cpu").manual_seed(int(seed))
     ref_phys = alt_physics if alt_physics is not None else physics
 
     if regime == "mixed_old_reference":
-        n_wall = int(round(0.35 * n))
-        n_free = n - n_wall
-        d_free = sample_regime_trajectories("free_flight", n_free, horizon, physics, seed + 11)
-        d_wall = sample_regime_trajectories("wall_bounce", n_wall, horizon, physics, seed + 29)
-        perm = torch.randperm(n, generator=g)
-        states = torch.cat([d_free["states"], d_wall["states"]], dim=0)[perm]
-        actions = torch.cat([d_free["actions"], d_wall["actions"]], dim=0)[perm]
-        return {"init_states": states[:, 0].contiguous(), "actions": actions.contiguous(), "states": states.contiguous()}
-
-    if regime == "paired_action_diff":
-        collected_s0, collected_aa, collected_ab = [], [], []
-        collected_sa, collected_sb = [], []
-        total = 0
-        batch = max(n * 3, 128)
-        while total < n:
-            x0 = _rand_uniform((batch,), -0.8, 0.8, g)
-            y0 = _rand_uniform((batch,), -0.8, 0.8, g)
-            vx0 = _rand_uniform((batch,), -1.0, 1.0, g)
-            vy0 = _rand_uniform((batch,), -0.8, 1.0, g)
-            s0 = torch.stack([x0, y0, vx0, vy0], dim=-1)
-            aa = _rand_uniform((batch, horizon, ACTION_DIM), -1.0, 1.0, g)
-            ab = _rand_uniform((batch, horizon, ACTION_DIM), -1.0, 1.0, g)
-            # Ensure action sequences are meaningfully distinct
-            diff_ok = (aa - ab).abs().mean(dim=(1, 2)) > 0.45
-            sa = rollout_physics(s0, aa, physics)
-            sb = rollout_physics(s0, ab, physics)
-            sa_ref = rollout_physics(s0, aa, ref_phys)
-            sb_ref = rollout_physics(s0, ab, ref_phys)
-            ok = (
-                diff_ok
-                & (sa[..., :2].abs().amax(dim=(1, 2)) < 1.65)
-                & (sb[..., :2].abs().amax(dim=(1, 2)) < 1.65)
-                & (sa_ref[..., :2].abs().amax(dim=(1, 2)) < 1.65)
-                & (sb_ref[..., :2].abs().amax(dim=(1, 2)) < 1.65)
-            )
-            idx = torch.nonzero(ok, as_tuple=False).squeeze(-1)
-            if idx.numel() > 0:
-                take = idx[: n - total]
-                collected_s0.append(s0[take])
-                collected_aa.append(aa[take])
-                collected_ab.append(ab[take])
-                collected_sa.append(sa[take])
-                collected_sb.append(sb[take])
-                total += int(take.numel())
-        return {
-            "init_states": torch.cat(collected_s0, dim=0).contiguous(),
-            "actions_a": torch.cat(collected_aa, dim=0).contiguous(),
-            "actions_b": torch.cat(collected_ab, dim=0).contiguous(),
-            "states_a": torch.cat(collected_sa, dim=0).contiguous(),
-            "states_b": torch.cat(collected_sb, dim=0).contiguous(),
-        }
-
-    if regime == "wall_bounce":
-        # Balanced across all 4 walls: 0=right (+x), 1=left (-x), 2=top (+y), 3=bottom (-y)
-        half = float(physics["box_half"])
-        dt = float(physics["dt"])
-        per_wall = [n // 4 + (1 if i < (n % 4) else 0) for i in range(4)]
-        all_s0, all_act, all_st = [], [], []
-        for wall_id, count in enumerate(per_wall):
-            got = 0
-            batch = max(count * 4, 64)
-            while got < count:
-                act = _rand_uniform((batch, horizon, ACTION_DIM), -0.8, 0.8, g)
-                # Position near target wall, moving outward so collision occurs on step 1 or 2
-                dist = _rand_uniform((batch,), 0.04, 0.22, g)
-                speed_out = _rand_uniform((batch,), 1.1, 2.2, g)
-                tang_pos = _rand_uniform((batch,), -1.0, 1.0, g)
-                tang_vel = _rand_uniform((batch,), -0.8, 0.8, g)
-                if wall_id == 0:  # right wall x = +L
-                    s0 = torch.stack([half - dist, tang_pos, speed_out, tang_vel], dim=-1)
-                elif wall_id == 1:  # left wall x = -L
-                    s0 = torch.stack([-half + dist, tang_pos, -speed_out, tang_vel], dim=-1)
-                elif wall_id == 2:  # top wall y = +L
-                    s0 = torch.stack([tang_pos, half - dist, tang_vel, speed_out], dim=-1)
-                else:  # bottom wall y = -L
-                    s0 = torch.stack([tang_pos, -half + dist, tang_vel, -speed_out], dim=-1)
-
-                # Verify clean single-wall collision with penetration >= 0.025 in steps 1..2
-                st = rollout_physics(s0, act, physics)
-                st_ref = rollout_physics(s0, act, ref_phys)
-                # Check step 1 or 2 pre-reflection penetration
-                hit_ok = torch.zeros(batch, dtype=torch.bool)
-                other_ok = torch.ones(batch, dtype=torch.bool)
-                cur = s0
-                for step_i in range(horizon):
-                    # Compute free next pos under physics
-                    vx_f = cur[:, 2] + dt * (physics["gravity_x"] - physics["drag_x"] * cur[:, 2] + physics["action_gain_x"] * act[:, step_i, 0])
-                    vy_f = cur[:, 3] + dt * (physics["gravity_y"] - physics["drag_y"] * cur[:, 3] + physics["action_gain_y"] * act[:, step_i, 1])
-                    xf = cur[:, 0] + dt * vx_f
-                    yf = cur[:, 1] + dt * vy_f
-                    if wall_id == 0:
-                        pen = xf - half
-                        other = (xf > -half + 0.15) & (yf.abs() < half - 0.15)
-                    elif wall_id == 1:
-                        pen = -xf - half
-                        other = (xf < half - 0.15) & (yf.abs() < half - 0.15)
-                    elif wall_id == 2:
-                        pen = yf - half
-                        other = (yf > -half + 0.15) & (xf.abs() < half - 0.15)
-                    else:
-                        pen = -yf - half
-                        other = (yf < half - 0.15) & (xf.abs() < half - 0.15)
-                    if step_i < 2:
-                        hit_ok = hit_ok | (pen >= 0.03)
-                    # Avoid grazing impacts (0 < pen < 0.025)
-                    no_graze = ~((pen > -0.015) & (pen < 0.025))
-                    other_ok = other_ok & other & no_graze
-                    cur = step_physics(cur, act[:, step_i], physics)
-
-                # Also require divergence between old and new physics if different
-                ok = hit_ok & other_ok & (st_ref[..., :2].abs().amax(dim=(1, 2)) <= half)
-                idx = torch.nonzero(ok, as_tuple=False).squeeze(-1)
-                if idx.numel() > 0:
-                    take = idx[: count - got]
-                    all_s0.append(s0[take])
-                    all_act.append(act[take])
-                    all_st.append(st[take])
-                    got += int(take.numel())
-
-        states = torch.cat(all_st, dim=0)
-        actions = torch.cat(all_act, dim=0)
+        n_free = int(round(0.60 * n))
+        n_wall = n - n_free
+        d_free = sample_regime_trajectories("free_flight_wide", n_free, horizon, physics, seed + 11)
+        d_wall = sample_regime_trajectories("wall_bounce_clean", n_wall, horizon, physics, seed + 29)
+        states = torch.cat([d_free["states"], d_wall["states"]], dim=0)
+        actions = torch.cat([d_free["actions"], d_wall["actions"]], dim=0)
         perm = torch.randperm(n, generator=g)
         states = states[perm]
         actions = actions[perm]
-        return {"init_states": states[:, 0].contiguous(), "actions": actions.contiguous(), "states": states.contiguous()}
+        return {
+            "init_states": states[:, 0].contiguous(),
+            "actions": actions.contiguous(),
+            "states": states.contiguous(),
+        }
 
-    # General rejection-sampled interior regimes
-    collected_s0, collected_act, collected_st = [], [], []
+    if regime == "paired_action_diff":
+        cs0, caa, cab, csa, csb = [], [], [], [], []
+        tot = 0
+        batch = max(n * 4, 128)
+        while tot < n:
+            s0 = torch.stack(
+                [
+                    _rand_uniform((batch,), -0.6, 0.6, g),
+                    _rand_uniform((batch,), -0.4, 0.9, g),
+                    _rand_uniform((batch,), -0.8, 0.8, g),
+                    _rand_uniform((batch,), -0.4, 0.9, g),
+                ],
+                dim=-1,
+            )
+            aa = _rand_uniform((batch, horizon, ACTION_DIM), -1.0, 1.0, g)
+            ab = _rand_uniform((batch, horizon, ACTION_DIM), -1.0, 1.0, g)
+            diff_ok = (aa - ab).abs().mean(dim=(1, 2)) > 0.45
+            sa = rollout_physics(s0, aa, physics)
+            sb = rollout_physics(s0, ab, physics)
+            sar = rollout_physics(s0, aa, ref_phys)
+            sbr = rollout_physics(s0, ab, ref_phys)
+            ok = (
+                diff_ok
+                & (sa[..., :2].abs().amax(dim=(1, 2)) < 1.75)
+                & (sb[..., :2].abs().amax(dim=(1, 2)) < 1.75)
+                & (sar[..., :2].abs().amax(dim=(1, 2)) < 1.75)
+                & (sbr[..., :2].abs().amax(dim=(1, 2)) < 1.75)
+            )
+            idx = torch.nonzero(ok, as_tuple=False).squeeze(-1)
+            if idx.numel() > 0:
+                tk = idx[: n - tot]
+                cs0.append(s0[tk])
+                caa.append(aa[tk])
+                cab.append(ab[tk])
+                csa.append(sa[tk])
+                csb.append(sb[tk])
+                tot += int(tk.numel())
+        return {
+            "init_states": torch.cat(cs0, dim=0).contiguous(),
+            "actions_a": torch.cat(caa, dim=0).contiguous(),
+            "actions_b": torch.cat(cab, dim=0).contiguous(),
+            "states_a": torch.cat(csa, dim=0).contiguous(),
+            "states_b": torch.cat(csb, dim=0).contiguous(),
+        }
+
+    collected_st, collected_act = [], []
     total = 0
-    batch = max(n * 4, 128)
-    w_thresh = float(physics["wind_y_threshold"])
+    batch = max(n * 5, 256)
     while total < n:
         act = _rand_uniform((batch, horizon, ACTION_DIM), -1.0, 1.0, g)
-        if regime == "upper_half_wind":
-            x0 = _rand_uniform((batch,), -1.0, 0.8, g)
-            y0 = _rand_uniform((batch,), 0.45, 1.35, g)
-            vx0 = _rand_uniform((batch,), -1.0, 1.0, g)
-            vy0 = _rand_uniform((batch,), -0.2, 0.8, g)
-        elif regime == "lower_half_sheltered":
-            x0 = _rand_uniform((batch,), -1.0, 1.0, g)
-            y0 = _rand_uniform((batch,), -1.25, -0.45, g)
-            vx0 = _rand_uniform((batch,), -1.0, 1.0, g)
-            vy0 = _rand_uniform((batch,), -0.5, 0.4, g)
-        elif regime == "upper_threshold_wind":
-            x0 = _rand_uniform((batch,), -1.0, 1.0, g)
-            y0 = _rand_uniform((batch,), w_thresh + 0.35, min(1.45, w_thresh + 1.15), g)
-            vx0 = _rand_uniform((batch,), -1.0, 1.0, g)
-            vy0 = _rand_uniform((batch,), -0.1, 0.8, g)
-        elif regime == "lower_threshold_sheltered":
-            x0 = _rand_uniform((batch,), -1.0, 1.0, g)
-            y0 = _rand_uniform((batch,), max(-1.45, w_thresh - 1.25), w_thresh - 0.35, g)
-            vx0 = _rand_uniform((batch,), -1.0, 1.0, g)
-            vy0 = _rand_uniform((batch,), -0.5, 0.3, g)
-        elif regime == "vertical_only":
-            x0 = _rand_uniform((batch,), -1.0, 1.0, g)
-            y0 = _rand_uniform((batch,), -0.8, 1.0, g)
-            vx0 = torch.zeros((batch,), dtype=torch.float32)
-            vy0 = _rand_uniform((batch,), -0.8, 1.0, g)
-            act[:, :, 0] = 0.0
-        elif regime == "horizontal_only":
-            x0 = _rand_uniform((batch,), -1.0, 1.0, g)
-            y0 = _rand_uniform((batch,), -0.8, 1.0, g)
-            vx0 = _rand_uniform((batch,), -1.2, 1.2, g)
-            vy0 = torch.zeros((batch,), dtype=torch.float32)
-            act[:, :, 1] = 0.0
-        elif regime == "active_x_flight":
-            x0 = _rand_uniform((batch,), -0.8, 0.8, g)
-            y0 = _rand_uniform((batch,), -0.8, 1.0, g)
-            sign_v = torch.where(torch.rand((batch,), generator=g) > 0.5, 1.0, -1.0)
-            vx0 = sign_v * _rand_uniform((batch,), 0.6, 1.6, g)
-            vy0 = _rand_uniform((batch,), -0.8, 1.0, g)
-            sign_a = torch.where(torch.rand((batch, horizon), generator=g) > 0.5, 1.0, -1.0)
-            act[:, :, 0] = sign_a * _rand_uniform((batch, horizon), 0.45, 1.0, g)
-        elif regime == "active_y_flight":
-            x0 = _rand_uniform((batch,), -0.8, 0.8, g)
-            y0 = _rand_uniform((batch,), -0.6, 0.8, g)
-            vx0 = _rand_uniform((batch,), -0.8, 0.8, g)
-            sign_v = torch.where(torch.rand((batch,), generator=g) > 0.5, 1.0, -1.0)
-            vy0 = sign_v * _rand_uniform((batch,), 0.6, 1.5, g)
-            sign_a = torch.where(torch.rand((batch, horizon), generator=g) > 0.5, 1.0, -1.0)
-            act[:, :, 1] = sign_a * _rand_uniform((batch, horizon), 0.45, 1.0, g)
+        if regime == "free_flight_wide":
+            s0 = torch.stack(
+                [
+                    _rand_uniform((batch,), -1.35, 1.35, g),
+                    _rand_uniform((batch,), -1.15, 1.35, g),
+                    _rand_uniform((batch,), -1.7, 1.7, g),
+                    _rand_uniform((batch,), -1.3, 1.7, g),
+                ],
+                dim=-1,
+            )
+        elif regime == "wall_bounce_clean":
+            s0 = torch.stack(
+                [
+                    _rand_uniform((batch,), -1.94, 1.94, g),
+                    _rand_uniform((batch,), -1.94, 1.94, g),
+                    _rand_uniform((batch,), -2.2, 2.2, g),
+                    _rand_uniform((batch,), -2.2, 2.2, g),
+                ],
+                dim=-1,
+            )
         elif regime == "free_flight":
-            x0 = _rand_uniform((batch,), -1.0, 1.0, g)
-            y0 = _rand_uniform((batch,), -0.9, 1.1, g)
-            vx0 = _rand_uniform((batch,), -1.2, 1.2, g)
-            vy0 = _rand_uniform((batch,), -0.9, 1.2, g)
+            s0 = torch.stack(
+                [
+                    _rand_uniform((batch,), -1.0, 1.0, g),
+                    _rand_uniform((batch,), 0.0, 1.4, g),
+                    _rand_uniform((batch,), -1.6, 1.6, g),
+                    _rand_uniform((batch,), -1.4, 1.4, g),
+                ],
+                dim=-1,
+            )
+        elif regime == "free_flight_keep":
+            s0 = torch.stack(
+                [
+                    _rand_uniform((batch,), -1.0, 1.0, g),
+                    _rand_uniform((batch,), -0.1, 1.3, g),
+                    _rand_uniform((batch,), -1.2, 1.2, g),
+                    _rand_uniform((batch,), -0.5, 1.1, g),
+                ],
+                dim=-1,
+            )
+        elif regime == "upper_channel_wind":
+            s0 = torch.stack(
+                [
+                    _rand_uniform((batch,), -0.9, 0.6, g),
+                    _rand_uniform((batch,), 0.35, 1.35, g),
+                    _rand_uniform((batch,), -1.5, 1.5, g),
+                    _rand_uniform((batch,), -0.2, 1.1, g),
+                ],
+                dim=-1,
+            )
+        elif regime == "sheltered_vertical_only":
+            s0 = torch.stack(
+                [
+                    _rand_uniform((batch,), -1.2, 1.2, g),
+                    _rand_uniform((batch,), -1.4, -0.45, g),
+                    torch.zeros((batch,), dtype=torch.float32),
+                    _rand_uniform((batch,), -0.4, 0.8, g),
+                ],
+                dim=-1,
+            )
+            act[:, :, 0] = 0.0
+        elif regime == "upper_magnetic_active":
+            s0 = torch.stack(
+                [
+                    _rand_uniform((batch,), -1.0, 1.0, g),
+                    _rand_uniform((batch,), 0.30, 1.35, g),
+                    _rand_uniform((batch,), -1.4, 1.4, g),
+                    _rand_uniform((batch,), -0.2, 1.1, g),
+                ],
+                dim=-1,
+            )
+        elif regime == "lower_unpowered_coast":
+            s0 = torch.stack(
+                [
+                    _rand_uniform((batch,), -1.1, 1.1, g),
+                    _rand_uniform((batch,), -1.3, -0.35, g),
+                    _rand_uniform((batch,), -1.1, 1.1, g),
+                    _rand_uniform((batch,), -0.3, 0.6, g),
+                ],
+                dim=-1,
+            )
+            act.zero_()
+        elif regime == "wall_bounce_active":
+            s0 = torch.stack(
+                [
+                    _rand_uniform((batch,), -1.92, 1.92, g),
+                    _rand_uniform((batch,), -1.92, 1.92, g),
+                    _rand_uniform((batch,), -2.0, 2.0, g),
+                    _rand_uniform((batch,), -2.0, 2.0, g),
+                ],
+                dim=-1,
+            )
+        elif regime == "interior_unpowered_coast":
+            s0 = torch.stack(
+                [
+                    _rand_uniform((batch,), -1.0, 1.0, g),
+                    _rand_uniform((batch,), -0.6, 1.0, g),
+                    _rand_uniform((batch,), -1.0, 1.0, g),
+                    _rand_uniform((batch,), -0.4, 1.0, g),
+                ],
+                dim=-1,
+            )
+            act.zero_()
+        elif regime == "upper_compositional_active":
+            s0 = torch.stack(
+                [
+                    _rand_uniform((batch,), -0.9, 1.0, g),
+                    _rand_uniform((batch,), 0.35, 1.35, g),
+                    _rand_uniform((batch,), -1.5, 1.5, g),
+                    _rand_uniform((batch,), -0.3, 1.1, g),
+                ],
+                dim=-1,
+            )
+        elif regime == "lower_horiz_thrust_only":
+            s0 = torch.stack(
+                [
+                    _rand_uniform((batch,), -1.1, 1.1, g),
+                    _rand_uniform((batch,), -1.35, -0.40, g),
+                    _rand_uniform((batch,), -1.2, 1.2, g),
+                    _rand_uniform((batch,), -0.4, 0.7, g),
+                ],
+                dim=-1,
+            )
+            act[:, :, 1] = 0.0
+        elif regime == "sheltered_horizontal_only":
+            s0 = torch.stack(
+                [
+                    _rand_uniform((batch,), -1.2, 1.2, g),
+                    _rand_uniform((batch,), -1.35, -0.45, g),
+                    _rand_uniform((batch,), -1.2, 1.2, g),
+                    torch.zeros((batch,), dtype=torch.float32),
+                ],
+                dim=-1,
+            )
+            act[:, :, 1] = 0.0
         else:
             raise ValueError(f"Unknown trajectory regime: {regime!r}")
 
-        s0 = torch.stack([x0, y0, vx0, vy0], dim=-1)
         st = rollout_physics(s0, act, physics)
         st_ref = rollout_physics(s0, act, ref_phys)
 
-        ok = (st[..., :2].abs().amax(dim=(1, 2)) < 1.65) & (st_ref[..., :2].abs().amax(dim=(1, 2)) < 1.65)
-        if regime == "upper_half_wind":
-            ok = ok & (st[..., 1].amin(dim=1) > 0.12) & (st_ref[..., 1].amin(dim=1) > 0.12)
-        elif regime == "lower_half_sheltered":
-            ok = ok & (st[..., 1].amax(dim=1) < -0.12) & (st_ref[..., 1].amax(dim=1) < -0.12)
-        elif regime == "upper_threshold_wind":
-            ok = ok & (st[..., 1].amin(dim=1) > w_thresh + 0.12) & (st_ref[..., 1].amin(dim=1) > w_thresh + 0.12)
-        elif regime == "lower_threshold_sheltered":
-            ok = ok & (st[..., 1].amax(dim=1) < w_thresh - 0.12) & (st_ref[..., 1].amax(dim=1) < w_thresh - 0.12)
+        if regime == "wall_bounce_clean":
+            vx_flips = (st[:, :-1, 2] * st[:, 1:, 2] < -0.1).sum(dim=1)
+            vy_flips = (st[:, :-1, 3] * st[:, 1:, 3] < -0.1).sum(dim=1)
+            ok = (st[..., :2].abs().amax(dim=(1, 2)) > 1.80) & (vx_flips <= 1) & (vy_flips <= 1)
+        elif regime == "wall_bounce_active":
+            near_w = st[:, 1:7, :2].abs().amax(dim=(1, 2)) > 1.85
+            ok = near_w & ((st - st_ref).pow(2).mean(dim=(1, 2)) > 0.10)
+        elif regime in ("upper_channel_wind", "upper_magnetic_active", "upper_compositional_active"):
+            ok = (
+                (st[..., :2].abs().amax(dim=(1, 2)) < 1.85)
+                & (st_ref[..., :2].abs().amax(dim=(1, 2)) < 1.85)
+                & (st[:, :6, 1].amin(dim=1) > 0.15)
+            )
+        elif regime in (
+            "sheltered_vertical_only",
+            "lower_unpowered_coast",
+            "lower_horiz_thrust_only",
+            "sheltered_horizontal_only",
+        ):
+            ok = (
+                (st[..., :2].abs().amax(dim=(1, 2)) < 1.80)
+                & (st[..., 1].amax(dim=1) < -0.10)
+                & (st_ref[..., 1].amax(dim=1) < -0.10)
+            )
+        else:
+            ok = (
+                (st[..., :2].abs().amax(dim=(1, 2)) < 1.78)
+                & (st_ref[..., :2].abs().amax(dim=(1, 2)) < 1.78)
+            )
 
         idx = torch.nonzero(ok, as_tuple=False).squeeze(-1)
         if idx.numel() > 0:
             take = idx[: n - total]
-            collected_s0.append(s0[take])
-            collected_act.append(act[take])
             collected_st.append(st[take])
+            collected_act.append(act[take])
             total += int(take.numel())
 
+    states = torch.cat(collected_st, dim=0).contiguous()
+    actions = torch.cat(collected_act, dim=0).contiguous()
     return {
-        "init_states": torch.cat(collected_s0, dim=0).contiguous(),
-        "actions": torch.cat(collected_act, dim=0).contiguous(),
-        "states": torch.cat(collected_st, dim=0).contiguous(),
+        "init_states": states[:, 0].contiguous(),
+        "actions": actions,
+        "states": states,
     }

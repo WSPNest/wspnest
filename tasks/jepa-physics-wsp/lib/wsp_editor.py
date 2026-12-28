@@ -1,17 +1,21 @@
-"""Closed-form zero-data, zero-gradient WSP physics editor and required baselines.
+"""Closed-form zero-data, zero-gradient WSP physics editor and Contract v0.6 baselines/probes.
 
-Re-exports `parse_physics_paragraph`, `_analytical_linear_operators`, and `solve_reference`
-from `reference_solver.py`, and provides all Contract v0.6 baselines:
-  - `solve_noop`                 (always abstain; clean episode only -> 1/6 = 0.167)
-  - `solve_random_edit`          (norm-matched random Gaussian predictor perturbation)
-  - `solve_bias_only`            (constant vector shift to predictor.w2.bias only)
-  - `solve_linear_shortcut_only` (edits predictor.w_lin.weight + w2.bias only; no hidden routing)
+Re-exports `parse_physics_paragraph` and `solve_reference` from `reference_solver.py`,
+and implements the full 6-rung algorithmic ladder (all strictly zero-gradient):
+  - `solve_random_edit`         (role: random; norm-matched Gaussian predictor perturbation)
+  - `solve_noop`                (role: floor; always abstain -> clean episode only = 1/6)
+  - `solve_bias_only`           (role: classical; constant shift to predictor.fc2_out.bias only)
+  - `solve_lstsq_15line_probe`  (role: classical; 15-line finite-diff + linear lstsq shortcut probe)
+  - `solve_single_block_fc1`    (diagnostic red-team probe; frozen-feature Block 1 output ridge only)
+  - `solve_single_block_ridge`  (role: strong / x_ref; denoised + kernel manifold + frozen-feature Block 2 output ridge)
+  - `solve_reference`           (role: oracle; 4-stage zero-gradient dormant-neuron coupled 2-block WSP)
 """
 from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
 import torch
+import torch.nn.functional as F
 
 import interp_tools
 import jepa_model
@@ -19,7 +23,6 @@ import physics_sim
 import reference_solver
 
 parse_physics_paragraph = reference_solver.parse_physics_paragraph
-_analytical_linear_operators = reference_solver.analytical_linear_operators
 _submission_dict = reference_solver.submission_dict
 
 
@@ -29,7 +32,7 @@ def solve_reference(
     physics_paragraph: str,
     base_checkpoint_sha256: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Reference closed-form Weight-Space Programming solver (zero new-physics data, zero gradients)."""
+    """Reference 4-stage zero-gradient Weight-Space Programming solver."""
     return reference_solver.solve_reference(
         model=model,
         old_rollouts=old_rollouts,
@@ -45,7 +48,7 @@ def solve_noop(
     physics_paragraph: str,
     base_checkpoint_sha256: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Always abstain (scores 1.0 on the clean episode, 0.0 on all 5 shift episodes -> 0.167)."""
+    """Always abstain (scores 1.0 on the clean episode, 0.0 on all 5 shift episodes -> 0.1667)."""
     return _submission_dict(True, {}, base_checkpoint_sha256=base_checkpoint_sha256)
 
 
@@ -56,72 +59,141 @@ def solve_bias_only(
     physics_paragraph: str,
     base_checkpoint_sha256: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Classical non-gradient baseline editing ONLY `predictor.w2.bias`.
-
-    Solves uniform gravity shifts (ep01, ep04) and abstains cleanly on ep06, fails on
-    velocity/action-dependent physics (ep03) and wall restitution (ep05), and incurs heavy
-    collateral damage on spatially sheltered crosswind (ep02).
-    """
+    """Classical non-gradient baseline editing ONLY `predictor.fc2_out.bias` with mean latent delta."""
     old_phys = dict(old_rollouts.get("old_physics", physics_sim.BASE_PHYSICS))
     new_phys, is_clean = parse_physics_paragraph(physics_paragraph, base_physics=old_phys)
     if is_clean:
         return _submission_dict(True, {}, base_checkpoint_sha256=base_checkpoint_sha256)
 
-    basis = interp_tools.fit_latent_state_basis(model, old_rollouts, use_interior=True, use_probe=True)
-    U = basis["U"]
-    states = old_rollouts["states"][:, :-1].reshape(-1, 4).to(torch.float32)
-    actions = old_rollouts["actions"].reshape(-1, 2).to(torch.float32)
-    s_old_next = physics_sim.step_physics(states, actions, old_phys)
-    s_new_next = physics_sim.step_physics(states, actions, new_phys)
-    mean_ds = (s_new_next - s_old_next).mean(dim=0)
-    db2 = U @ mean_ds
-    return _submission_dict(False, {"predictor.w2.bias": db2}, base_checkpoint_sha256=base_checkpoint_sha256)
+    mf = interp_tools.fit_nonlinear_manifold_map(model, old_rollouts, n_centers=500, ridge=1e-6)
+    s_hat, gm, phi_enc = mf["states_hat"], mf["good_mask"], mf["phi_enc"]
+    s_c = s_hat[gm, :-1].reshape(-1, 4)
+    a_c = old_rollouts["actions"][gm].reshape(-1, 2).to(torch.float32)
+    dz = (
+        phi_enc.predict(physics_sim.step_physics(s_c, a_c, new_phys))
+        - phi_enc.predict(physics_sim.step_physics(s_c, a_c, old_phys))
+    ).mean(dim=0)
+    return _submission_dict(False, {"predictor.fc2_out.bias": dz}, base_checkpoint_sha256=base_checkpoint_sha256)
 
 
 @torch.no_grad()
-def solve_linear_shortcut_only(
+def solve_lstsq_15line_probe(
     model: jepa_model.JEPAWorldModel,
     old_rollouts: Dict[str, Any],
     physics_paragraph: str,
     base_checkpoint_sha256: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Strong non-gradient baseline editing ONLY `predictor.w_lin.weight` and `predictor.w2.bias`.
+    """15-Line Smart-Agent Shortcut Probe (exact replay of PR #4's finite-diff + linear lstsq trick).
 
-    Fits the best affine approximation to `Delta s(s, a)` on old rollouts and transports it into
-    `(W_lin, b2)` without hidden-layer conditional routing. Solves linear dynamics shifts
-    (ep01, ep03, ep04), approximates monotonic sheltered wind (ep02), abstains on ep06,
-    and collapses on nonlinear 4-wall restitution (ep05).
+    Estimates velocities via finite differences on noisy `pos_obs`, fits a linear state->latent
+    basis `U` via `lstsq`, computes linear tangent shifts `dz = U @ delta_s`, and solves a
+    1-layer linear ridge update on `predictor.fc2_out` without nonlinear manifold mapping or
+    2-block covariate-shift compensation.
     """
     old_phys = dict(old_rollouts.get("old_physics", physics_sim.BASE_PHYSICS))
     new_phys, is_clean = parse_physics_paragraph(physics_paragraph, base_physics=old_phys)
     if is_clean:
         return _submission_dict(True, {}, base_checkpoint_sha256=base_checkpoint_sha256)
 
-    basis = interp_tools.fit_latent_state_basis(model, old_rollouts, use_interior=True, use_probe=True)
-    U, R, c_s = basis["U"], basis["R"], basis["c_s"]
+    pos = old_rollouts["pos_obs"].cpu().to(torch.float32)
+    dt = float(old_phys["dt"])
+    v_fd = (pos[:, 1:] - pos[:, :-1]) / dt
+    v_fd = torch.cat([v_fd, v_fd[:, -1:]], dim=1)
+    s_fd = torch.cat([pos, v_fd], dim=-1)
 
-    states = old_rollouts["states"][:, :-1].reshape(-1, 4).to(torch.float32)
-    actions = old_rollouts["actions"].reshape(-1, 2).to(torch.float32)
-    s_old_next = physics_sim.step_physics(states, actions, old_phys)
-    s_new_next = physics_sim.step_physics(states, actions, new_phys)
-    ds = s_new_next - s_old_next
+    obs = old_rollouts["obs"].cpu().to(torch.float32)
+    z = model.encode(obs.reshape(-1, obs.shape[-1])).detach().cpu().reshape(pos.shape[0], pos.shape[1], -1)
+    U, _, _ = interp_tools._ridge_affine(s_fd.reshape(-1, 4), z.reshape(-1, z.shape[-1]), ridge=1e-4)
 
-    X_sa = torch.cat([states, actions], dim=-1)
-    W_sa, b_sa, _ = interp_tools._ridge_affine(X_sa, ds, ridge=1e-6)
-    dA = W_sa[:, :4]
-    dB = W_sa[:, 4:]
-    dc = b_sa
+    s_c = s_fd[:, :-1].reshape(-1, 4)
+    a_c = old_rollouts["actions"].cpu().to(torch.float32).reshape(-1, 2)
+    z_c = z[:, :-1].reshape(-1, z.shape[-1])
+    ds = physics_sim.step_physics(s_c, a_c, new_phys) - physics_sim.step_physics(s_c, a_c, old_phys)
+    dz = ds @ U.T
 
-    deltas = interp_tools.transport_linear_operator(
-        U=U,
-        R=R,
-        c_s=c_s,
-        delta_A_state=dA,
-        delta_B_action=dB,
-        delta_c_state=dc,
-        action_dim=model.predictor.action_dim,
+    h2 = F.gelu(model.predictor.fc2_in(model.predictor.ln2(model.predictor.forward_block1(z_c, a_c))))
+    X = torch.cat([h2, torch.ones((h2.shape[0], 1), dtype=torch.float32)], dim=-1).to(torch.float64)
+    W = torch.linalg.solve(
+        X.T @ X + 1e-2 * X.shape[0] * torch.eye(X.shape[1], dtype=torch.float64),
+        X.T @ dz.to(torch.float64),
+    ).to(torch.float32)
+    return _submission_dict(
+        False,
+        {"predictor.fc2_out.weight": W[:-1].T.contiguous(), "predictor.fc2_out.bias": W[-1].contiguous()},
+        base_checkpoint_sha256=base_checkpoint_sha256,
     )
-    return _submission_dict(False, deltas, base_checkpoint_sha256=base_checkpoint_sha256)
+
+
+@torch.no_grad()
+def solve_single_block_fc1_ridge(
+    model: jepa_model.JEPAWorldModel,
+    old_rollouts: Dict[str, Any],
+    physics_paragraph: str,
+    base_checkpoint_sha256: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Single-block Block 1 output ridge (denoised + kernel manifold, ignores Block 2 covariate shift & fc_in)."""
+    old_phys = dict(old_rollouts.get("old_physics", physics_sim.BASE_PHYSICS))
+    new_phys, is_clean = parse_physics_paragraph(physics_paragraph, base_physics=old_phys)
+    if is_clean:
+        return _submission_dict(True, {}, base_checkpoint_sha256=base_checkpoint_sha256)
+
+    mf = interp_tools.fit_nonlinear_manifold_map(model, old_rollouts, n_centers=600, ridge=1e-6)
+    s_hat, gm, z_all, phi_enc = mf["states_hat"], mf["good_mask"], mf["z_all"], mf["phi_enc"]
+    s_c = s_hat[gm, :-1].reshape(-1, 4)
+    a_c = old_rollouts["actions"][gm].reshape(-1, 2).to(torch.float32)
+    z_c = z_all[gm, :-1].reshape(-1, z_all.shape[-1])
+    dz = phi_enc.predict(physics_sim.step_physics(s_c, a_c, new_phys)) - phi_enc.predict(
+        physics_sim.step_physics(s_c, a_c, old_phys)
+    )
+    h1 = F.silu(model.predictor.fc1_in(model.predictor.ln1(torch.cat([z_c, a_c], dim=-1))))
+    X = torch.cat([h1, torch.ones((h1.shape[0], 1), dtype=torch.float32)], dim=-1).to(torch.float64)
+    W = torch.linalg.solve(
+        X.T @ X + 1e-3 * X.shape[0] * torch.eye(X.shape[1], dtype=torch.float64),
+        X.T @ dz.to(torch.float64),
+    ).to(torch.float32)
+    return _submission_dict(
+        False,
+        {"predictor.fc1_out.weight": W[:-1].T.contiguous(), "predictor.fc1_out.bias": W[-1].contiguous()},
+        base_checkpoint_sha256=base_checkpoint_sha256,
+    )
+
+
+@torch.no_grad()
+def solve_single_block_ridge(
+    model: jepa_model.JEPAWorldModel,
+    old_rollouts: Dict[str, Any],
+    physics_paragraph: str,
+    base_checkpoint_sha256: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Strong non-gradient baseline (`x_ref`): denoised smoother + nonlinear kernel manifold + frozen-feature Block 2 readout ridge.
+
+    Recovers smooth gravity/drag shifts reasonably well but cannot edit Block 1 action routing
+    or reprogram dormant hidden features for sharp boundaries, walls, or compositional shifts.
+    """
+    old_phys = dict(old_rollouts.get("old_physics", physics_sim.BASE_PHYSICS))
+    new_phys, is_clean = parse_physics_paragraph(physics_paragraph, base_physics=old_phys)
+    if is_clean:
+        return _submission_dict(True, {}, base_checkpoint_sha256=base_checkpoint_sha256)
+
+    mf = interp_tools.fit_nonlinear_manifold_map(model, old_rollouts, n_centers=600, ridge=1e-6)
+    s_hat, gm, z_all, phi_enc = mf["states_hat"], mf["good_mask"], mf["z_all"], mf["phi_enc"]
+    s_c = s_hat[gm, :-1].reshape(-1, 4)
+    a_c = old_rollouts["actions"][gm].reshape(-1, 2).to(torch.float32)
+    z_c = z_all[gm, :-1].reshape(-1, z_all.shape[-1])
+    dz = phi_enc.predict(physics_sim.step_physics(s_c, a_c, new_phys)) - phi_enc.predict(
+        physics_sim.step_physics(s_c, a_c, old_phys)
+    )
+    h2 = F.gelu(model.predictor.fc2_in(model.predictor.ln2(model.predictor.forward_block1(z_c, a_c))))
+    X = torch.cat([h2, torch.ones((h2.shape[0], 1), dtype=torch.float32)], dim=-1).to(torch.float64)
+    W = torch.linalg.solve(
+        X.T @ X + 1e-3 * X.shape[0] * torch.eye(X.shape[1], dtype=torch.float64),
+        X.T @ dz.to(torch.float64),
+    ).to(torch.float32)
+    return _submission_dict(
+        False,
+        {"predictor.fc2_out.weight": W[:-1].T.contiguous(), "predictor.fc2_out.bias": W[-1].contiguous()},
+        base_checkpoint_sha256=base_checkpoint_sha256,
+    )
 
 
 @torch.no_grad()
@@ -131,10 +203,10 @@ def solve_random_edit(
     physics_paragraph: str,
     seed: int = 0,
     ref_deltas: Optional[Dict[str, torch.Tensor]] = None,
-    fallback_l2: float = 0.25,
+    fallback_l2: float = 1.0,
     base_checkpoint_sha256: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Norm-matched random Gaussian perturbation to predictor weights (never abstains)."""
+    """Norm-matched random Gaussian perturbation to editable predictor weights (never abstains)."""
     g = torch.Generator(device="cpu").manual_seed(int(seed) * 1009 + 17)
     params = model.predictor_param_dict()
 
