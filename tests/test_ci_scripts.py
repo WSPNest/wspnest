@@ -870,3 +870,22 @@ def test_fork_pr_sync_sanitizes_untrusted_static_checks_artifact(tmp_path: Path)
     assert "head_repository.full_name != github.repository" in fork_wf
     assert "ref: ${{ github.event.repository.default_branch }}" in fork_wf
     assert "sanitize_static_summary.py" in fork_wf
+
+
+def test_ci_workflows_collapse_stale_wspnest_bot_comments_with_issues_write():
+    static_wf = (ROOT / ".github" / "workflows" / "static-checks.yml").read_text(encoding="utf-8")
+    fork_wf = (ROOT / ".github" / "workflows" / "fork-pr-sync.yml").read_text(encoding="utf-8")
+    trials_wf = (ROOT / ".github" / "workflows" / "harbor-trials.yml").read_text(encoding="utf-8")
+
+    # Static Checks & Fork PR Sync collapse all prior-SHA WSPNest bot comments (not just static-checks)
+    for wf_text in (static_wf, fork_wf):
+        assert "issues: write" in wf_text
+        assert "pull-requests: write" in wf_text
+        assert "c.body.includes('<!-- wspnest-')" in wf_text
+        assert "!c.body.includes(shaTag)" in wf_text
+        assert "isMinimized" in wf_text
+        assert "Could not minimize outdated comment" in wf_text
+
+    # Harbor Trials comment-posting jobs declare issues: write and log minimize errors
+    assert trials_wf.count("issues: write") >= 3
+    assert "Could not minimize outdated comment" in trials_wf

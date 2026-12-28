@@ -1105,8 +1105,11 @@ def _minimize_comment(node_id: str) -> None:
             "mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { minimizedComment { isMinimized } } }",
             {"id": node_id},
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"Warning: could not minimize comment {node_id}: {exc}")
+
+
+LEGACY_REVIEW_MARKERS = ("<!-- wspnest-rubric-pilot -->",)
 
 
 def upsert_sticky_comment(
@@ -1126,9 +1129,10 @@ def upsert_sticky_comment(
         if not is_bot_comment(c):
             continue
         cbody = c.get("body") or ""
-        if COMMENT_MARKER not in cbody:
+        is_legacy = any(m in cbody for m in LEGACY_REVIEW_MARKERS)
+        if COMMENT_MARKER not in cbody and not is_legacy:
             continue
-        if sha_tag and sha_tag in cbody:
+        if not is_legacy and sha_tag and sha_tag in cbody:
             existing_id = c["id"]
             continue
         node_id = c.get("node_id")
@@ -1541,13 +1545,14 @@ def main(argv: list[str] | None = None) -> int:
                     (f.get("filename") in task_test_names or f.get("previous_filename") in task_test_names)
                     for f in cmp_files
                 )
-                if not detect_changed_tasks(cmp_files) and not touched_task_tests:
+                if len(cmp_files) < 300 and not detect_changed_tasks(cmp_files) and not touched_task_tests:
                     print(f"Skipping synchronize on PR #{pr_number}: push {before[:7]}..{after[:7]} did not touch tasks/ or task tests.")
-                    # Carry forward previous review status onto new SHA so branch protection never deadlocks.
+                    # Carry forward previous review comment + status onto new SHA so branch protection and /appeal /waive stay in sync.
                     if not dry_run:
-                        prev_state = _load_latest_review_state_any_sha(gh_pages(f"issues/{pr_number}/comments"))
+                        existing_comments = gh_pages(f"issues/{pr_number}/comments")
+                        prev_state = _load_latest_review_state_any_sha(existing_comments)
                         if prev_state is not None:
-                            _, prev_totals = render_review_comment(
+                            carried_body, prev_totals = render_review_comment(
                                 prev_state["reports"],
                                 sha=sha,
                                 model=str(prev_state.get("model") or DEFAULT_JUDGE_MODEL),
@@ -1555,6 +1560,7 @@ def main(argv: list[str] | None = None) -> int:
                                 appeals=prev_state.get("appeals") or {},
                                 enforce_mode=enforce_mode,
                             )
+                            upsert_sticky_comment(pr_number, sha, carried_body, comments=existing_comments)
                             p_state, p_desc = compute_status(prev_totals, enforce_mode)
                             _safe_post_status(sha, p_state, f"carried forward: {p_desc}")
                     return 0

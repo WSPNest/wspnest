@@ -598,6 +598,7 @@ jobs:
     if: always() && needs.run-free-trials.result != 'skipped' && needs.parse-command.outputs.pr_number != ''
     runs-on: ubuntu-latest
     permissions:
+      issues: write
       pull-requests: write
     steps:
       - name: Download summary artifact
@@ -643,7 +644,9 @@ jobs:
                   `mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { minimizedComment { isMinimized } } }`,
                   { id: c.node_id }
                 );
-              } catch (_) {}
+              } catch (err) {
+                core.warning(`Could not minimize outdated comment ${c.id}: ${err.message}`);
+              }
             }
             const existing = shaTag
               ? comments.find(c => isBot(c) && c.body && c.body.includes(marker) && c.body.includes(shaTag))
@@ -772,6 +775,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      issues: write
       pull-requests: write
     concurrency:
       group: harbor-pr${{ needs.parse-command.outputs.pr_number || '0' }}-${{ needs.parse-command.outputs.mode }}-${{ needs.parse-command.outputs.task_id }}
@@ -1088,7 +1092,9 @@ jobs:
                     `mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { minimizedComment { isMinimized } } }`,
                     { id: c.node_id }
                   );
-                } catch (_) {}
+                } catch (err) {
+                  core.warning(`Could not minimize outdated comment ${c.id}: ${err.message}`);
+                }
               }
               const existing = shaTag
                 ? comments.find(c => isBot(c) && c.body && c.body.includes(marker) && c.body.includes(shaTag))
@@ -1139,6 +1145,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      issues: write
       pull-requests: write
     concurrency:
       group: harbor-pr${{ needs.parse-command.outputs.pr_number || '0' }}-analyze-${{ needs.parse-command.outputs.task_id }}
@@ -1366,7 +1373,9 @@ jobs:
                   `mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { minimizedComment { isMinimized } } }`,
                   { id: c.node_id }
                 );
-              } catch (_) {}
+              } catch (err) {
+                core.warning(`Could not minimize outdated comment ${c.id}: ${err.message}`);
+              }
             }
             const existing = shaTag
               ? comments.find(c => isBot(c) && c.body && c.body.includes(marker) && c.body.includes(shaTag))

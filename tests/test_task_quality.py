@@ -154,6 +154,7 @@ class TaskQualityTests(unittest.TestCase):
     def test_upsert_sticky_comment_updates_same_sha_and_minimizes_old(self):
         bot_user = {"login": "github-actions[bot]"}
         comments = [
+            {"id": 9, "node_id": "NODE_LEGACY", "user": bot_user, "body": "<!-- wspnest-rubric-pilot -->\nold pilot"},
             {"id": 10, "node_id": "NODE_OLD", "user": bot_user, "body": f"{tq.COMMENT_MARKER}\n<!-- wspnest-sha:1111111 -->\nold"},
             {"id": 15, "node_id": "NODE_SPOOF", "user": {"login": "randomuser"}, "body": f"{tq.COMMENT_MARKER}\n<!-- wspnest-sha:2222222 -->\nspoof"},
             {"id": 20, "node_id": "NODE_CUR", "user": bot_user, "body": f"{tq.COMMENT_MARKER}\n<!-- wspnest-sha:2222222 -->\ncur"},
@@ -162,8 +163,8 @@ class TaskQualityTests(unittest.TestCase):
              mock.patch.object(tq, "gh_graphql") as m_gql, \
              mock.patch.object(tq, "gh_api") as m_api:
             tq.upsert_sticky_comment(99, "2222222abcdef", f"{tq.COMMENT_MARKER}\n<!-- wspnest-sha:2222222 -->\nnew")
-            m_gql.assert_called_once()
-            self.assertEqual(m_gql.call_args[0][1], {"id": "NODE_OLD"})
+            self.assertEqual(m_gql.call_count, 2)
+            self.assertEqual([c[0][1] for c in m_gql.call_args_list], [{"id": "NODE_LEGACY"}, {"id": "NODE_OLD"}])
             m_api.assert_called_once_with(
                 "issues/comments/20",
                 payload={"body": f"{tq.COMMENT_MARKER}\n<!-- wspnest-sha:2222222 -->\nnew"},
@@ -389,6 +390,32 @@ class TaskQualityTests(unittest.TestCase):
                 rc = tq.main()
                 self.assertEqual(rc, 0)
                 m_judge.assert_not_called()
+
+            # Carry-forward on non-task synchronize re-posts the review comment on the new SHA and preserves status
+            prev_md, _ = tq.render_review_comment(
+                [{"task": "demo", "files": ["task.yaml"], "results": {"wsp_scope": ("PASS", "ok")}}],
+                sha="1111111",
+                model="claude-sonnet-5-5",
+            )
+            prev_comments = [{"id": 5, "node_id": "NODE_PREV", "user": {"login": "github-actions[bot]"}, "body": prev_md}]
+            with mock.patch.dict(tq.ENV, {
+                "GITHUB_EVENT_NAME": "pull_request",
+                "GITHUB_EVENT_PATH": str(tmp),
+                "GITHUB_REPOSITORY": "WSPNest/wspnest",
+                "GH_TOKEN": "tok",
+                "ANTHROPIC_API_KEY": "key",
+            }, clear=False), \
+            mock.patch.object(tq, "gh_api", side_effect=[pr_data, {"files": [{"filename": "README.md"}]}]), \
+            mock.patch.object(tq, "gh_pages", side_effect=[[{"filename": "tasks/demo/task.yaml"}], prev_comments]), \
+            mock.patch.object(tq, "upsert_sticky_comment") as m_upsert, \
+            mock.patch.object(tq, "post_status") as m_carry_status, \
+            mock.patch.object(tq, "call_judge") as m_judge_carry:
+                rc = tq.main()
+                self.assertEqual(rc, 0)
+                m_judge_carry.assert_not_called()
+                m_upsert.assert_called_once()
+                self.assertIn("<!-- wspnest-sha:2222222 -->", m_upsert.call_args[0][2])
+                m_carry_status.assert_called_once()
 
             # Non-task PR marks WSPNest / task quality as success (skipped) so branch protection never deadlocks
             with mock.patch.dict(tq.ENV, {

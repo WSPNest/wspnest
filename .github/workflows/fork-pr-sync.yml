@@ -149,15 +149,36 @@ jobs:
               issue_number: targetPr.number,
               per_page: 100,
             });
-            for (const c of comments) {
-              if (!isBot(c) || !c.body || !c.body.includes(marker)) continue;
-              if (c.body.includes(shaTag)) continue;
+            // Collapse all prior-commit WSPNest bot comments (never hide same-commit comments or human comments).
+            const staleTargets = comments.filter(
+              c => isBot(c) && c.body && c.body.includes('<!-- wspnest-') && !c.body.includes(shaTag)
+            );
+            const alreadyMinimized = new Set();
+            for (let i = 0; i < staleTargets.length; i += 50) {
+              const batch = staleTargets.slice(i, i + 50).map(c => c.node_id).filter(Boolean);
+              if (batch.length === 0) continue;
+              try {
+                const q = await github.graphql(
+                  `query($ids: [ID!]!) { nodes(ids: $ids) { ... on IssueComment { id isMinimized } } }`,
+                  { ids: batch }
+                );
+                for (const n of (q && q.nodes) || []) {
+                  if (n && n.id && n.isMinimized) alreadyMinimized.add(n.id);
+                }
+              } catch (err) {
+                core.warning(`Could not inspect minimized comment state: ${err.message}`);
+              }
+            }
+            for (const c of staleTargets) {
+              if (!c.node_id || alreadyMinimized.has(c.node_id)) continue;
               try {
                 await github.graphql(
                   `mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { minimizedComment { isMinimized } } }`,
                   { id: c.node_id }
                 );
-              } catch (_) {}
+              } catch (err) {
+                core.warning(`Could not minimize outdated comment ${c.id}: ${err.message}`);
+              }
             }
             const existing = comments.find(c => isBot(c) && c.body && c.body.includes(marker) && c.body.includes(shaTag));
             if (existing) {
