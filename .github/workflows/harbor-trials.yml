@@ -517,6 +517,7 @@ jobs:
             if [ -n "$INPUT_SPLIT" ]; then OPTS+=(--opt "split=$INPUT_SPLIT"); fi
             PYTHONPATH=. python3 -m wspnest build "$TASK_ID" --out ci_harbor_tasks "${OPTS[@]}"
             PYTHONPATH=. python3 ci_checks/run_static_checks.py --harbor-dir ci_harbor_tasks
+            python3 .github/scripts/refresh_build_context_timestamps.py ci_harbor_tasks
           fi
 
       - name: Execute no-op Harbor check ($0 CPU, zero secrets)
@@ -830,6 +831,10 @@ jobs:
       - name: Install slim trusted Harbor + Modal dependencies
         run: |
           pip install pyyaml numpy "harbor[modal]>=0.16,<1.0"
+
+      - name: Refresh downloaded Docker build-context metadata
+        if: needs.parse-command.outputs.mode != 'baselines'
+        run: python3 .github/scripts/refresh_build_context_timestamps.py ci_harbor_tasks
 
       - name: Execute Harbor trials (docker or Modal cloud GPU)
         env:
