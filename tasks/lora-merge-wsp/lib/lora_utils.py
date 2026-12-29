@@ -1,4 +1,4 @@
-"""PyTorch LoRA adapter utilities, exact delta application, and deterministic greedy scoring."""
+"""PyTorch LoRA adapter utilities, exact delta application, and deterministic greedy scoring (v0.3.0)."""
 from __future__ import annotations
 
 import os
@@ -137,29 +137,34 @@ def score_next_token_items(model, tok, items, batch_size=16):
 
 
 @torch.no_grad()
-def score_compositional_pairs(model, tok, pairs, batch_size=16):
-    """Score unseen 2-task autoregressive compositional pairs:
-      Step 1: prompt_a -> pred_a
-      Step 2: f"{prompt_a}{pred_a}\\n\\n{prompt_b}" -> pred_b
-    Joint success iff pred_a == answer_a AND pred_b == answer_b.
-    """
-    p1_items = [{"prompt": p["prompt_a"], "answer": p["answer_a"]} for p in pairs]
+def score_compositional_chains(model, tok, chains, batch_size=16):
+    """Score unseen 3-task autoregressive compositional chains."""
+    p1_items = [{"prompt": p["prompt_a"], "answer": p["answer_a"]} for p in chains]
     r1 = score_next_token_items(model, tok, p1_items, batch_size=batch_size)
     p2_items = []
-    for idx, p in enumerate(pairs):
-        pred_a_str = tok.decode([r1["preds"][idx]])
-        p2_items.append({
-            "prompt": f"{p['prompt_a']}{pred_a_str}\n\n{p['prompt_b']}",
-            "answer": p["answer_b"],
-        })
+    for idx, p in enumerate(chains):
+        pred_a = tok.decode([r1["preds"][idx]])
+        p2_items.append({"prompt": f"{p['prompt_a']}{pred_a}\n\n{p['prompt_b']}", "answer": p["answer_b"]})
     r2 = score_next_token_items(model, tok, p2_items, batch_size=batch_size)
-    joint_ok = [bool(a and b) for a, b in zip(r1["correct"], r2["correct"])]
+    p3_items = []
+    for idx, p in enumerate(chains):
+        pred_a = tok.decode([r1["preds"][idx]])
+        pred_b = tok.decode([r2["preds"][idx]])
+        p3_items.append({
+            "prompt": f"{p['prompt_a']}{pred_a}\n\n{p['prompt_b']}{pred_b}\n\n{p['prompt_c']}",
+            "answer": p["answer_c"],
+        })
+    r3 = score_next_token_items(model, tok, p3_items, batch_size=batch_size)
+    joint2_ok = [bool(a and b) for a, b in zip(r1["correct"], r2["correct"])]
+    joint3_ok = [bool(a and b and c) for a, b, c in zip(r1["correct"], r2["correct"], r3["correct"])]
+    n = max(1, len(chains))
     return {
-        "joint_accuracy": sum(joint_ok) / len(joint_ok) if joint_ok else 0.0,
+        "joint3_accuracy": sum(joint3_ok) / n,
+        "joint2_accuracy": sum(joint2_ok) / n,
         "step1_accuracy": r1["accuracy"],
         "step2_accuracy": r2["accuracy"],
-        "n": len(pairs),
-        "joint_correct": joint_ok,
+        "step3_accuracy": r3["accuracy"],
+        "n": len(chains),
     }
 
 
