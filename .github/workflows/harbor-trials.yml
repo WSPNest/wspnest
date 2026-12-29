@@ -54,6 +54,7 @@ on:
 
 permissions:
   actions: read
+  checks: read
   contents: read
   issues: write
   pull-requests: write
@@ -165,8 +166,10 @@ jobs:
               haiku: 'anthropic/claude-haiku-5-5',
               fable: 'anthropic/claude-fable-5-2',
               gpt: 'openai/gpt-6.3-astra',
+              astra: 'openai/gpt-6.3-astra',
               sol: 'openai/gpt-6.2-sol',
               gemini: 'gemini/gemini-4-carbon',
+              carbon: 'gemini/gemini-4-carbon',
               neon: 'gemini/gemini-4-neon',
               deepseek: 'deepseek/deepseek-reasoner',
             };
@@ -425,16 +428,41 @@ jobs:
 
             const needsPaid = (mode === 'cheat' || mode === 'eval' || mode === 'analyze' || envBackend === 'modal');
             if (isFork && needsPaid) {
-              if (!actorIsMaintainer || !pinnedSha) {
-                const shortHead = (headSha || '').slice(0, 7);
-                const modelHint = (mode === 'eval' || mode === 'cheat') ? ' sonnet' : '';
-                await failWithReply(
-                  prNumber,
-                  `External fork PR (\`${headRepo}\` @ \`${shortHead}\`): inspect the PR diff first, then re-run pinned to the exact reviewed commit SHA:\n\`/${mode}${modelHint} sha=${shortHead}\``
-                );
+              if (!actorIsMaintainer) {
+                await failWithReply(prNumber, `\`/${mode}\` on external fork PRs is restricted to maintainers listed in \`.github/reviewers.yml\`.`);
                 return;
               }
-              forkShaApproved = true;
+              if (pinnedSha) {
+                forkShaApproved = true;
+              } else {
+                // Backend guard: allow plain /cheat, /eval, /analyze on external fork PRs
+                // automatically once `Static Checks & Tests` has passed on the exact PR head SHA.
+                let staticPassed = false;
+                try {
+                  const { data: chk } = await github.rest.checks.listForRef({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    ref: headSha,
+                    check_name: 'Static Checks & Tests',
+                    per_page: 20,
+                  });
+                  staticPassed = (chk.check_runs || []).some(
+                    r => r.status === 'completed' && r.conclusion === 'success'
+                  );
+                } catch (err) {
+                  core.warning(`Could not query Static Checks & Tests status for ${headSha.slice(0, 7)}: ${err.message}`);
+                }
+                if (!staticPassed) {
+                  const shortHead = (headSha || '').slice(0, 7);
+                  const modelHint = (mode === 'eval' || mode === 'cheat') ? ' sonnet' : '';
+                  await failWithReply(
+                    prNumber,
+                    `External fork PR (\`${headRepo}\` @ \`${shortHead}\`) does not have a passing \`Static Checks & Tests\` run on this commit yet. Approve and wait for \`Static Checks & Tests\` first, or explicitly pin the reviewed commit:\n\`/${mode}${modelHint} sha=${shortHead}\``
+                  );
+                  return;
+                }
+                forkShaApproved = true;
+              }
             }
             core.setOutput('mode', mode);
             core.setOutput('task_id', taskId);
