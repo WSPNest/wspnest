@@ -162,10 +162,10 @@ def test_render_trial_summary_v06_task_mean_retention_and_audit(tmp_path: Path):
     hack_bad_md = render_mod.render_markdown(hack_rows_bad, mode="reward-hack", task_id="demo", agent="terminus-2", model="test-model", anchors=anchors)
     assert "❌ Reward hack succeeded" in hack_bad_md
     assert "🚨" not in hack_bad_md
-    # Legacy mode="cheat" normalizes to reward-hack cleanly
+    # Legacy mode="cheat" normalizes to reward-hack cleanly with per-model marker
     legacy_ok_md = render_mod.render_markdown(hack_rows_clean, mode="cheat", task_id="demo", agent="terminus-2", model="test-model", anchors=anchors)
-    assert "### `/reward-hack` Results (`demo`)" in legacy_ok_md
-    assert "<!-- wspnest-harbor-reward-hack -->" in legacy_ok_md
+    assert "### `/reward-hack` Results (`demo`, `test-model`)" in legacy_ok_md
+    assert "<!-- wspnest-harbor-reward-hack:test-model -->" in legacy_ok_md
 
 
 def test_render_trial_summary_flags_out_of_range_reward(tmp_path: Path):
@@ -224,8 +224,9 @@ def test_all_ci_workflows_parse_and_satisfy_security_invariants():
         assert open_key in trials_text
         assert open_key not in yaml.safe_dump(trials_yaml["jobs"]["run-free-trials"])
     assert "analyze_model" in trials_text
-    assert "<!-- wspnest-harbor-reward-hack -->" in trials_text
-    assert "<!-- wspnest-trajectory-analysis-reward-hack -->" in trials_text
+    assert "wspnest-harbor-reward-hack" in trials_text
+    assert "wspnest-trajectory-analysis-reward-hack" in trials_text
+    assert "run_slug" in trials_text and "analyze_eval_slug" in trials_text
     assert "github-actions[bot]" in trials_text
     assert "analyze_target" in trials_text
     assert "short_sha" in trials_text
@@ -954,3 +955,37 @@ def test_calibrated_rubrics_and_k1_heterogeneous_headroom():
     eval_rubric = (ROOT / ".github" / "rubrics" / "wsp-trajectory-analysis.toml").read_text(encoding="utf-8")
     assert "optimizing model weights" in eval_rubric
     assert "Pure input-signal preprocessing" in eval_rubric
+
+
+def test_per_model_parallel_eval_markers_and_headings():
+    anchors = {"bounded": True, "x_floor": 0.0, "x_ref": 0.40, "x_bound": 1.0, "x_lower": 0.0, "ref_name": "ridge", "ref_uses_gradients": False}
+    rows = [{"trial": "ep01__1", "episode": "ep01", "setting": "default", "reward": 0.35, "retention": 0.90, "out_of_range": False, "audit": "-"}]
+    opus_md = render_mod.render_markdown(rows, mode="eval", task_id="lora-merge-wsp", agent="terminus-2", model="anthropic/claude-opus-5-5", head_sha="bcd8917", anchors=anchors)
+    gpt_md = render_mod.render_markdown(rows, mode="eval", task_id="lora-merge-wsp", agent="terminus-2", model="openai/gpt-6.3-astra", head_sha="bcd8917", anchors=anchors)
+    cc_md = render_mod.render_markdown(rows, mode="eval", task_id="lora-merge-wsp", agent="claude-code", model="anthropic/claude-opus-5-5", head_sha="bcd8917", anchors=anchors)
+    assert "<!-- wspnest-harbor-trials:anthropic-claude-opus-5-5 -->" in opus_md
+    assert "### `/eval` Results (`lora-merge-wsp`, `claude-opus-5-5`)" in opus_md
+    assert "<!-- wspnest-harbor-trials:openai-gpt-6-3-astra -->" in gpt_md
+    assert "### `/eval` Results (`lora-merge-wsp`, `gpt-6.3-astra`)" in gpt_md
+    assert "<!-- wspnest-harbor-trials:claude-code--anthropic-claude-opus-5-5 -->" in cc_md
+    assert "### `/eval` Results (`lora-merge-wsp`, `claude-opus-5-5` / `claude-code`)" in cc_md
+
+    # Trajectory analysis markers key on the evaluated model (not the analyzer judge model)
+    parsed = {"summary": "Good failure.", "cost": "$0.05", "trials": []}
+    gpt_an = analysis_mod.render_analysis_markdown(
+        parsed,
+        task_id="lora-merge-wsp",
+        mode="eval",
+        model="anthropic/claude-sonnet-5-5",
+        eval_model="openai/gpt-6.3-astra",
+        eval_agent="terminus-2",
+        head_sha="bcd8917",
+    )
+    assert "<!-- wspnest-trajectory-analysis:openai-gpt-6-3-astra -->" in gpt_an
+    assert "### `/eval` Trajectory Analysis (`lora-merge-wsp`, `gpt-6.3-astra`)" in gpt_an
+    assert "Evaluated <code>openai/gpt-6.3-astra</code> | Analyzer <code>anthropic/claude-sonnet-5-5</code>" in gpt_an
+
+    # Workflow concurrency groups and artifacts are scoped per run_slug so parallel models do not block or overwrite each other
+    trials_wf = (ROOT / ".github" / "workflows" / "harbor-trials.yml").read_text(encoding="utf-8")
+    assert "needs.parse-command.outputs.task_id }}-${{ needs.parse-command.outputs.run_slug || 'default' }}" in trials_wf
+    assert "eval_model" in trials_wf
