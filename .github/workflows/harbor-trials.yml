@@ -85,7 +85,9 @@ jobs:
       n_concurrent: ${{ steps.parse.outputs.n_concurrent }}
       agent: ${{ steps.parse.outputs.agent }}
       model: ${{ steps.parse.outputs.model }}
+      run_slug: ${{ steps.parse.outputs.run_slug }}
       analyze_model: ${{ steps.parse.outputs.analyze_model }}
+      analyze_eval_slug: ${{ steps.parse.outputs.analyze_eval_slug }}
       pr_number: ${{ steps.parse.outputs.pr_number }}
       head_repo: ${{ steps.parse.outputs.head_repo }}
       head_sha: ${{ steps.parse.outputs.head_sha }}
@@ -121,7 +123,7 @@ jobs:
             const SHA_RE = /^[0-9a-f]{7,40}$/i;
             const ALLOWED_MODES = new Set(['nop', 'oracle', 'baselines', 'reward-hack', 'eval', 'analyze']);
             const ALLOWED_ENVS = new Set(['docker', 'modal']);
-            const ALLOWED_OPT_KEYS = new Set(['task', 'variant', 'split', 'limit', 'k', 'agent', 'model', 'env', 'target', 'n', 'concurrency', 'sha']);
+            const ALLOWED_OPT_KEYS = new Set(['task', 'variant', 'split', 'limit', 'k', 'agent', 'model', 'eval_model', 'env', 'target', 'n', 'concurrency', 'sha']);
 
             async function failWithReply(prNum, message) {
               if (prNum) {
@@ -217,11 +219,22 @@ jobs:
               return true;
             }
 
+            function slugifyRun(modelStr, agentStr) {
+              const mSlug = String(modelStr || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
+              if (!mSlug) return '';
+              const aClean = String(agentStr || '').trim().toLowerCase();
+              if (aClean && aClean !== 'terminus-2') {
+                const aSlug = aClean.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
+                if (aSlug) return `${aSlug}--${mSlug}`;
+              }
+              return mSlug;
+            }
+
             const baseRepo = `${context.repo.owner}/${context.repo.repo}`;
             const defaultEnv = process.env.DEFAULT_ENV_BACKEND || cfgDefaults.env || 'docker';
             let mode = '', taskId = '', variant = '', split = '', limit = cfgDefaults.limit, kAttempts = '1';
             let nConcurrent = '', agent = cfgDefaults.agent, model = '', prNumber = '', envBackend = defaultEnv;
-            let headRepo = baseRepo, headSha = context.sha, isFork = false, analyzeTarget = '';
+            let headRepo = baseRepo, headSha = context.sha, isFork = false, analyzeTarget = '', analyzeEvalModel = '';
             let pinnedSha = '', forkShaApproved = false, actorIsMaintainer = false;
 
             if (context.eventName === 'workflow_dispatch') {
@@ -375,6 +388,7 @@ jobs:
               prNumber = String(prNum);
               analyzeTarget = String(opts.target || '').trim().toLowerCase();
               if (analyzeTarget === 'cheat') analyzeTarget = 'reward-hack';
+              analyzeEvalModel = opts.eval_model ? resolveModel(opts.eval_model, '') : '';
               pinnedSha = String(opts.sha || '').trim().toLowerCase();
             }
 
@@ -471,6 +485,8 @@ jobs:
                 forkShaApproved = true;
               }
             }
+            const runSlug = slugifyRun(model, agent);
+            const analyzeEvalSlug = analyzeEvalModel ? slugifyRun(analyzeEvalModel, '') : '';
             core.setOutput('mode', mode);
             core.setOutput('task_id', taskId);
             core.setOutput('env_backend', envBackend);
@@ -482,7 +498,9 @@ jobs:
             core.setOutput('n_concurrent', resolvedConc);
             core.setOutput('agent', agent);
             core.setOutput('model', model);
+            core.setOutput('run_slug', runSlug);
             core.setOutput('analyze_model', analyzeModel);
+            core.setOutput('analyze_eval_slug', analyzeEvalSlug);
             core.setOutput('pr_number', prNumber);
             core.setOutput('head_repo', headRepo);
             core.setOutput('head_sha', headSha);
@@ -744,7 +762,7 @@ jobs:
     permissions:
       contents: read
     concurrency:
-      group: harbor-pr${{ needs.parse-command.outputs.pr_number || '0' }}-${{ needs.parse-command.outputs.mode }}-${{ needs.parse-command.outputs.task_id }}
+      group: harbor-pr${{ needs.parse-command.outputs.pr_number || '0' }}-${{ needs.parse-command.outputs.mode }}-${{ needs.parse-command.outputs.task_id }}-${{ needs.parse-command.outputs.run_slug || 'default' }}
       cancel-in-progress: false
     steps:
       - name: Reject unpinned secret-bearing trials on external fork PRs
@@ -844,7 +862,7 @@ jobs:
       issues: write
       pull-requests: write
     concurrency:
-      group: harbor-pr${{ needs.parse-command.outputs.pr_number || '0' }}-${{ needs.parse-command.outputs.mode }}-${{ needs.parse-command.outputs.task_id }}
+      group: harbor-pr${{ needs.parse-command.outputs.pr_number || '0' }}-${{ needs.parse-command.outputs.mode }}-${{ needs.parse-command.outputs.task_id }}-${{ needs.parse-command.outputs.run_slug || 'default' }}
       cancel-in-progress: false
     steps:
       - name: Checkout trusted default branch ONLY
@@ -1093,6 +1111,8 @@ jobs:
               "${METRICS_ARGS[@]}" \
               "${SEARCH_ARGS[@]}" \
               --model "$ANALYZE_MODEL" \
+              --eval-model "$MODEL" \
+              --eval-agent "$AGENT" \
               --head-sha "$HEAD_SHA" \
               "${NET_ARGS[@]}" \
               --out trajectory_analysis.md
@@ -1102,7 +1122,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: harbor-trials-pr${{ needs.parse-command.outputs.pr_number || '0' }}-${{ needs.parse-command.outputs.task_id }}-${{ needs.parse-command.outputs.mode }}-${{ needs.parse-command.outputs.short_sha }}-${{ github.run_id }}
+          name: harbor-trials-pr${{ needs.parse-command.outputs.pr_number || '0' }}-${{ needs.parse-command.outputs.task_id }}-${{ needs.parse-command.outputs.mode }}-${{ needs.parse-command.outputs.run_slug || 'default' }}-${{ needs.parse-command.outputs.short_sha }}-${{ github.run_id }}
           path: |
             trial_summary.md
             trial_metrics.json
@@ -1122,6 +1142,7 @@ jobs:
         env:
           PR_NUMBER: ${{ needs.parse-command.outputs.pr_number }}
           MODE: ${{ needs.parse-command.outputs.mode }}
+          RUN_SLUG: ${{ needs.parse-command.outputs.run_slug }}
           HEAD_SHA: ${{ needs.parse-command.outputs.head_sha }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
@@ -1129,6 +1150,7 @@ jobs:
             const fs = require('fs');
             const issue_number = Number(process.env.PR_NUMBER);
             const mode = process.env.MODE;
+            const runSlug = (process.env.RUN_SLUG || '').trim();
             const headSha = process.env.HEAD_SHA || '';
             const shortSha = headSha.slice(0, 7);
             const shaTag = shortSha ? `<!-- wspnest-sha:${shortSha} -->` : '';
@@ -1187,21 +1209,24 @@ jobs:
               }
             }
 
+            const suffix = runSlug ? `:${runSlug}` : '';
             const primaryMarker = mode === 'nop'
               ? '<!-- wspnest-harbor-nop -->'
               : (mode === 'oracle'
                 ? '<!-- wspnest-harbor-oracle -->'
                 : (mode === 'baselines'
                   ? '<!-- wspnest-harbor-baselines -->'
-                  : (mode === 'reward-hack' ? '<!-- wspnest-harbor-reward-hack -->' : '<!-- wspnest-harbor-trials -->')));
+                  : (mode === 'reward-hack'
+                    ? `<!-- wspnest-harbor-reward-hack${suffix} -->`
+                    : `<!-- wspnest-harbor-trials${suffix} -->`)));
             const legacyPrimary = mode === 'reward-hack' ? ['<!-- wspnest-harbor-cheat -->'] : [];
             if (fs.existsSync('trial_summary.md')) {
               await upsertSticky(primaryMarker, fs.readFileSync('trial_summary.md', 'utf8'), legacyPrimary);
             }
             if (fs.existsSync('trajectory_analysis.md')) {
               const analysisMarker = mode === 'reward-hack'
-                ? '<!-- wspnest-trajectory-analysis-reward-hack -->'
-                : '<!-- wspnest-trajectory-analysis -->';
+                ? `<!-- wspnest-trajectory-analysis-reward-hack${suffix} -->`
+                : `<!-- wspnest-trajectory-analysis${suffix} -->`;
               const legacyAnalysis = mode === 'reward-hack' ? ['<!-- wspnest-trajectory-analysis-cheat -->'] : [];
               await upsertSticky(analysisMarker, fs.readFileSync('trajectory_analysis.md', 'utf8'), legacyAnalysis);
             }
@@ -1221,7 +1246,7 @@ jobs:
       issues: write
       pull-requests: write
     concurrency:
-      group: harbor-pr${{ needs.parse-command.outputs.pr_number || '0' }}-analyze-${{ needs.parse-command.outputs.task_id }}
+      group: harbor-pr${{ needs.parse-command.outputs.pr_number || '0' }}-analyze-${{ needs.parse-command.outputs.task_id }}-${{ needs.parse-command.outputs.analyze_target || 'any' }}-${{ needs.parse-command.outputs.analyze_eval_slug || 'latest' }}
       cancel-in-progress: false
     steps:
       - name: Reject unpinned secret-bearing analysis on external fork PRs
@@ -1252,6 +1277,7 @@ jobs:
           PR_NUMBER: ${{ needs.parse-command.outputs.pr_number }}
           SHORT_SHA: ${{ needs.parse-command.outputs.short_sha }}
           ANALYZE_TARGET: ${{ needs.parse-command.outputs.analyze_target }}
+          ANALYZE_EVAL_SLUG: ${{ needs.parse-command.outputs.analyze_eval_slug }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -1261,6 +1287,7 @@ jobs:
             const prNum = (process.env.PR_NUMBER || '0').trim() || '0';
             const shortSha = (process.env.SHORT_SHA || '').trim();
             const targetMode = (process.env.ANALYZE_TARGET || '').trim().toLowerCase();
+            const evalSlug = (process.env.ANALYZE_EVAL_SLUG || '').trim().toLowerCase();
             const allowedModes = targetMode === 'reward-hack'
               ? ['reward-hack', 'cheat']
               : (targetMode ? [targetMode] : ['eval', 'reward-hack', 'cheat']);
@@ -1272,16 +1299,26 @@ jobs:
             });
             const active = artifacts.filter(a => !a.expired);
 
-            // Strictly match current PR + task + mode + commit SHA (never pull cross-PR or stale-SHA artifacts).
-            const scopedPrefixes = allowedModes.map(m => `harbor-trials-pr${prNum}-${taskId}-${m}-${shortSha}-`);
-            const exactLegacyNames = new Set(allowedModes.map(m => `harbor-trials-${taskId}-${m}-${shortSha}`));
+            // Strictly match current PR + task + mode + commit SHA (supports both per-model and legacy names).
+            const matchesArtifact = (name) => {
+              for (const m of allowedModes) {
+                if (evalSlug) {
+                  if (name.startsWith(`harbor-trials-pr${prNum}-${taskId}-${m}-${evalSlug}-${shortSha}-`)) return true;
+                } else {
+                  if (name.startsWith(`harbor-trials-pr${prNum}-${taskId}-${m}-`) && name.includes(`-${shortSha}-`)) return true;
+                  if (name === `harbor-trials-${taskId}-${m}-${shortSha}`) return true;
+                }
+              }
+              return false;
+            };
             const match = active
-              .filter(a => scopedPrefixes.some(p => a.name.startsWith(p)) || exactLegacyNames.has(a.name))
+              .filter(a => matchesArtifact(a.name))
               .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0];
 
             if (!match) {
               const dispMode = targetMode || 'eval';
-              core.setFailed(`No ${allowedModes.join('/')} artifact found for PR #${prNum} / ${taskId} at commit ${shortSha}. Run /${dispMode} on this commit first.`);
+              const modelNote = evalSlug ? ` (model=${evalSlug})` : '';
+              core.setFailed(`No ${allowedModes.join('/')} artifact found for PR #${prNum} / ${taskId}${modelNote} at commit ${shortSha}. Run /${dispMode} on this commit first.`);
               return;
             }
             const isHackArtifact = match.name.includes(`-${taskId}-reward-hack-`)
@@ -1302,6 +1339,7 @@ jobs:
             execSync('mkdir -p ci_analyze && unzip -qo trial_artifact.zip -d ci_analyze');
 
       - name: Run harbor analyze and render dedicated trajectory analysis comment
+        id: run_analyze
         env:
           TASK_ID: ${{ needs.parse-command.outputs.task_id }}
           SOURCE_MODE: ${{ steps.fetch.outputs.source_mode }}
@@ -1413,9 +1451,23 @@ jobs:
             --metrics-json "$METRICS_FILE" \
             "${SEARCH_ARGS[@]}" \
             --model "$MODEL_RESOLVED" \
+            --eval-model "$ORIG_MODEL" \
+            --eval-agent "$ORIG_AGENT" \
             --head-sha "$HEAD_SHA" \
             "${NET_ARGS[@]}" \
             --out trajectory_analysis.md
+          RUN_SLUG=$(python3 - "$ORIG_MODEL" "$ORIG_AGENT" <<'PY'
+          import re, sys
+          m_slug = re.sub(r"[^a-z0-9]+", "-", (sys.argv[1] or "").strip().lower()).strip("-")[:48]
+          a_clean = (sys.argv[2] or "").strip().lower()
+          if m_slug and a_clean and a_clean != "terminus-2":
+              a_slug = re.sub(r"[^a-z0-9]+", "-", a_clean).strip("-")[:24]
+              if a_slug:
+                  m_slug = f"{a_slug}--{m_slug}"
+          print(m_slug)
+          PY
+          )
+          echo "run_slug=$RUN_SLUG" >> "$GITHUB_OUTPUT"
 
       - name: Post or update dedicated trajectory analysis comment on PR
         if: needs.parse-command.outputs.pr_number != ''
@@ -1423,6 +1475,7 @@ jobs:
           PR_NUMBER: ${{ needs.parse-command.outputs.pr_number }}
           HEAD_SHA: ${{ needs.parse-command.outputs.head_sha }}
           SOURCE_MODE: ${{ steps.fetch.outputs.source_mode }}
+          RUN_SLUG: ${{ steps.run_analyze.outputs.run_slug }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -1430,15 +1483,17 @@ jobs:
             const issue_number = Number(process.env.PR_NUMBER);
             const shortSha = (process.env.HEAD_SHA || '').slice(0, 7);
             const shaTag = shortSha ? `<!-- wspnest-sha:${shortSha} -->` : '';
+            const runSlug = (process.env.RUN_SLUG || '').trim();
+            const suffix = runSlug ? `:${runSlug}` : '';
             const isHack = (process.env.SOURCE_MODE === 'reward-hack' || process.env.SOURCE_MODE === 'cheat');
             const marker = isHack
-              ? '<!-- wspnest-trajectory-analysis-reward-hack -->'
-              : '<!-- wspnest-trajectory-analysis -->';
+              ? `<!-- wspnest-trajectory-analysis-reward-hack${suffix} -->`
+              : `<!-- wspnest-trajectory-analysis${suffix} -->`;
             const legacyMarkers = isHack ? ['<!-- wspnest-trajectory-analysis-cheat -->'] : [];
             const allMarkers = [marker, ...legacyMarkers];
             const scoreboardMarker = isHack
-              ? '<!-- wspnest-harbor-reward-hack -->'
-              : '<!-- wspnest-harbor-trials -->';
+              ? `<!-- wspnest-harbor-reward-hack${suffix} -->`
+              : `<!-- wspnest-harbor-trials${suffix} -->`;
             const legacyBoardMarkers = isHack ? ['<!-- wspnest-harbor-cheat -->'] : [];
             const body = fs.readFileSync('trajectory_analysis.md', 'utf8');
             const isBot = (c) => (c.user && String(c.user.login || '').toLowerCase() === 'github-actions[bot]');
