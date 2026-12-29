@@ -1,0 +1,46 @@
+name: UAV HTTP Diagnostic
+
+on:
+  push:
+    branches: [review/uav-http-diagnostic]
+    paths:
+      - .github/workflows/uav-http-diagnostic.yml
+      - scripts/diagnose_uav_http.py
+
+permissions:
+  contents: read
+
+jobs:
+  request-response:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout diagnostic
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Checkout audited UAV task at exact PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: 2018cx/wspnest
+          ref: 7fca2857978df9af92b97fc181e2656f6bb545c3
+          path: task-source
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Install original trial Harbor version
+        run: python -m pip install harbor==0.32.0
+      - name: Check request and response under blocked and public policies
+        run: python scripts/diagnose_uav_http.py --task-source task-source --output diagnostic-results
+      - name: Preserve measurements and Harbor logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: uav-http-diagnostic-${{ github.run_id }}
+          path: |
+            diagnostic-results/result.json
+            diagnostic-results/summary.md
+            diagnostic-results/logs/
+          retention-days: 14
