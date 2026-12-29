@@ -183,9 +183,9 @@ def build_all(
     device: str = "cpu",
     retrain: bool = False,
     rebuild_rollouts: bool = False,
-    epochs: int = 90,
+    epochs: int = 95,
     polish_epochs: int = 50,
-    n_train: int = 24000,
+    n_train: int = 30000,
 ) -> Dict[str, Any]:
     data_dir = os.path.join(HERE, "data")
     os.makedirs(data_dir, exist_ok=True)
@@ -316,9 +316,9 @@ def main() -> None:
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--train", action="store_true", help="force re-training data/jepa_base.pt and data/eval_decoder.pt")
     ap.add_argument("--rebuild-rollouts", action="store_true", help="force regenerating old_physics_rollouts*.pt")
-    ap.add_argument("--epochs", type=int, default=90)
+    ap.add_argument("--epochs", type=int, default=95)
     ap.add_argument("--polish-epochs", type=int, default=50)
-    ap.add_argument("--n-train", type=int, default=24000)
+    ap.add_argument("--n-train", type=int, default=30000)
     args = ap.parse_args()
     build_all(
         device=args.device,

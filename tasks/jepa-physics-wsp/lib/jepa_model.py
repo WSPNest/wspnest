@@ -1,4 +1,4 @@
-"""Compact Nonlinear 2-Block 2D Physics JEPA World Model (~115K parameters, pure PyTorch).
+"""Compact Dense 2-Stage 2D Physics JEPA World Model (~251K parameters, pure PyTorch).
 
 Bundled into Harbor containers at `/app/jepa_model.py` and shared by training and reference
 editing. (The verifier uses its own self-contained architecture definition and never imports
@@ -7,13 +7,14 @@ editing. (The verifier uses its own self-contained architecture definition and n
 Architecture:
   - Frozen Nonlinear Encoder E_phi: R^16 -> R^32
       3-layer residual MLP (16 -> 192 -> 192 -> 32) with LayerNorm + SiLU.
-  - Editable 2-Block Action-Conditioned Residual Predictor P_theta(z_t, a_t) -> z_{t+1}:
-      Block 1 (action-conditioned):
-          z_mid  = z + fc1_out(SiLU(fc1_in(ln1([z; a]))))
-      Block 2 (state-only latent manifold refinement; no direct action input):
-          z_next = z_mid + fc2_out(GELU(fc2_in(ln2(z_mid))))
+  - Editable 100%-Active Dense 2-Stage Action-Conditioned Predictor P_theta(z_t, a_t) -> z_{t+1}:
+      Block 1 (action-conditioned intermediate state transition; 2048 active dense units):
+          m_t    = fc1_out(SiLU(fc1_in(ln1([z_t; a_t]))))
+      Block 2 (state-only autonomous latent readout; 1024 active dense units, NO direct action input):
+          z_next = fc2_out(GELU(fc2_in(ln2(m_t))))
 
-Note: No linear state probe is exposed inside the world model checkpoint.
+Note: No linear state probe is exposed inside the world model checkpoint, and all hidden units
+in both predictor blocks are dense and active across nominal dynamics (zero dead/dormant units).
 """
 from __future__ import annotations
 
@@ -29,8 +30,8 @@ LATENT_DIM = 32
 ACTION_DIM = 2
 STATE_DIM = 4
 DEFAULT_ENC_HIDDEN = 192
-DEFAULT_PRED_H1 = 512
-DEFAULT_PRED_H2 = 512
+DEFAULT_PRED_H1 = 2048
+DEFAULT_PRED_H2 = 1024
 DEFAULT_DECODER_HIDDEN = 256
 
 PREDICTOR_PARAM_NAMES: Tuple[str, ...] = (
@@ -71,10 +72,10 @@ class JEPAEncoder(nn.Module):
 
 
 class JEPAPredictor(nn.Module):
-    """2-block action-conditioned residual latent predictor P_theta(z_t, a_t) -> z_{t+1}.
+    """100%-active dense 2-stage action-conditioned latent predictor P_theta(z_t, a_t) -> z_{t+1}.
 
-    Block 1 takes [z_t; a_t] -> z_mid via LayerNorm + SiLU residual block.
-    Block 2 takes z_mid only (no direct action input) -> z_{t+1} via LayerNorm + GELU residual block.
+    Block 1 maps [z_t; a_t] -> m_t via LayerNorm + SiLU MLP (action-conditioned substep).
+    Block 2 maps m_t only (no direct action input) -> z_{t+1} via LayerNorm + GELU MLP.
     """
 
     def __init__(
@@ -100,19 +101,19 @@ class JEPAPredictor(nn.Module):
     def forward_block1(self, z: torch.Tensor, action: torch.Tensor) -> torch.Tensor:
         u1 = torch.cat([z, action], dim=-1)
         h1 = F.silu(self.fc1_in(self.ln1(u1)))
-        return z + self.fc1_out(h1)
+        return self.fc1_out(h1)
 
-    def forward_block2(self, z_mid: torch.Tensor) -> torch.Tensor:
-        h2 = F.gelu(self.fc2_in(self.ln2(z_mid)))
-        return z_mid + self.fc2_out(h2)
+    def forward_block2(self, m: torch.Tensor) -> torch.Tensor:
+        h2 = F.gelu(self.fc2_in(self.ln2(m)))
+        return self.fc2_out(h2)
 
     def forward(self, z: torch.Tensor, action: torch.Tensor) -> torch.Tensor:
-        z_mid = self.forward_block1(z, action)
-        return self.forward_block2(z_mid)
+        m = self.forward_block1(z, action)
+        return self.forward_block2(m)
 
 
 class JEPAWorldModel(nn.Module):
-    """2D Physics JEPA World Model bundling frozen nonlinear E_phi and editable 2-block P_theta."""
+    """2D Physics JEPA World Model bundling frozen nonlinear E_phi and editable 2-stage P_theta."""
 
     def __init__(
         self,

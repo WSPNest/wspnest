@@ -1,16 +1,17 @@
-"""Run all Contract v0.6 baselines, the 15-line lstsq shortcut probe, and the closed-form oracle across the 6 frozen test episodes.
+"""Run all Contract v0.6 baselines, the 15-line lstsq probe, Sonnet's Block-2 KRR kill probe, and the closed-form oracle across the 6 frozen test episodes.
 
 Deterministically executes on CPU by default and prints clean JSON to stdout so
 `render_trial_summary.py --mode baselines` parses directly into a Markdown table.
 Progress logs go to stderr. Pass `--write` to update `tasks/jepa-physics-wsp/data/baselines.json`.
 
-Baselines:
-  - random-edit           (role: random,    uses_gradients: false; norm-matched Gaussian, 5 seeds)
-  - no-op                 (role: floor,     uses_gradients: false; always abstain -> 0.1667)
-  - bias-only-transport   (role: classical, uses_gradients: false; shifts predictor.fc2_out.bias only)
-  - lstsq-15line-probe    (role: classical, uses_gradients: false; 15-line finite-diff + linear lstsq shortcut probe)
-  - single-block-ridge    (role: strong,    uses_gradients: false; denoised + kernel manifold + frozen-feature Block 2 ridge; x_ref)
-  - closed-form-oracle    (role: oracle,    uses_gradients: false; 4-stage dormant-neuron coupled 2-block WSP)
+Baselines (all strictly zero-gradient):
+  - random-edit                (role: random;    norm-matched Gaussian, 5 seeds)
+  - no-op                      (role: floor;     always abstain -> 0.1667)
+  - bias-only-transport        (role: classical; shifts predictor.fc2_out.bias only)
+  - lstsq-15line-probe         (role: classical; 15-line finite-diff + linear lstsq + 1-layer readout probe)
+  - single-block-readout-ridge (role: strong;    denoised + Nystrom KRR + frozen-feature Block 2 readout ridge; x_ref)
+  - sonnet-block2-krr-probe    (role: classical; exact replay of Sonnet's PR #4 Block-2 KRR + fc2_in/fc2_out kill probe)
+  - closed-form-oracle         (role: oracle;    4-stage zero-gradient dense folding + margin-aligned coupled 2-block WSP)
 
 Usage:
     PYTHONPATH=. python3 tasks/jepa-physics-wsp/lib/baselines.py
@@ -96,7 +97,8 @@ def run_baselines(
         ("no-op", "floor", False, wsp_editor.solve_noop),
         ("bias-only-transport", "classical", False, wsp_editor.solve_bias_only),
         ("lstsq-15line-probe", "classical", False, wsp_editor.solve_lstsq_15line_probe),
-        ("single-block-ridge", "strong", False, wsp_editor.solve_single_block_ridge),
+        ("single-block-readout-ridge", "strong", False, wsp_editor.solve_single_block_readout_ridge),
+        ("sonnet-block2-krr-probe", "classical", False, wsp_editor.solve_sonnet_block2_krr_probe),
         ("closed-form-oracle", "oracle", False, wsp_editor.solve_reference),
     ]
     per_method: Dict[str, Dict[str, Any]] = {
@@ -136,7 +138,7 @@ def run_baselines(
             det = _score_sub(V, v_model, v_decoder, spec, eval_data, sub, shapes, ckpt_sha, dev, base_cache)
             per_method[mname]["per_episode"][eid] = det
             print(
-                f"  {mname:24s} reward={det['reward']:.4f} raw={det['raw_score']:.4f} "
+                f"  {mname:28s} reward={det['reward']:.4f} raw={det['raw_score']:.4f} "
                 f"ret={det['retention']:.4f} sanity={det['sanity_ok']}",
                 file=sys.stderr,
                 flush=True,
@@ -165,7 +167,7 @@ def run_baselines(
             "seed_retentions": seed_retentions,
         }
         print(
-            f"  {'random-edit':24s} reward={mean_r:.4f} ret={mean_ret:.4f} "
+            f"  {'random-edit':28s} reward={mean_r:.4f} ret={mean_ret:.4f} "
             f"(seeds={[round(x, 4) for x in seed_rewards]})",
             file=sys.stderr,
             flush=True,
@@ -177,7 +179,8 @@ def run_baselines(
         "no-op",
         "bias-only-transport",
         "lstsq-15line-probe",
-        "single-block-ridge",
+        "single-block-readout-ridge",
+        "sonnet-block2-krr-probe",
         "closed-form-oracle",
     ]
     rows: List[Dict[str, Any]] = []
