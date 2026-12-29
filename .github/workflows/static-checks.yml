@@ -156,7 +156,7 @@ jobs:
               issue_number: context.issue.number,
               per_page: 100,
             });
-            // Collapse all prior-commit WSPNest bot comments (static checks, /review, /nop, /oracle, /baselines, /cheat, /eval, /analyze, appeals, legacy pilot).
+            // Collapse all prior-commit WSPNest bot comments (static checks, /review, /nop, /oracle, /baselines, /reward-hack, /eval, /analyze, appeals, legacy pilot).
             // Never collapse comments tagged with the current commit SHA or non-bot comments.
             const isBot = (c) => (c.user && String(c.user.login || '').toLowerCase() === 'github-actions[bot]');
             const shaTag = shortSha ? `<!-- wspnest-sha:${shortSha} -->` : '';

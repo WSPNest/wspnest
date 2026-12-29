@@ -2,7 +2,7 @@
 # Shared Harbor job settings (n_samples, timeout_multiplier, retry, verifier,
 # default agent) live in repo-root `official-config.yaml`, which is passed via
 # `harbor run -c official-config.yaml` in CI and bundled into Harbor Hub releases.
-# Comment bare `/nop`, `/oracle`, `/baselines`, `/cheat`, `/eval`, or `/analyze`
+# Comment bare `/nop`, `/oracle`, `/baselines`, `/reward-hack`, `/eval`, or `/analyze`
 # with zero flags; changed tasks and the PR head SHA are auto-detected.
 
 defaults:
@@ -10,7 +10,7 @@ defaults:
   model: sonnet
   env: docker
   eval_k: 3
-  cheat_k: 1
+  reward_hack_k: 1
   limit: 2
   analyze: true
   analyze_model: sonnet
