@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/uav-ae-identity.yml
       - scripts/diagnose_uav_identity.py
+      - scripts/refresh_build_context_timestamps.py
 
 permissions:
   contents: read
@@ -34,7 +35,7 @@ jobs:
       - name: Install original trial Harbor version
         run: python -m pip install harbor==0.32.0
       - name: Measure runtime file identity and replay saved valid case-3 patch
-        run: python scripts/diagnose_uav_identity.py --prepared prepared/ci_harbor_tasks --output diagnostic-results
+        run: python scripts/diagnose_uav_identity.py --prepared prepared/ci_harbor_tasks --output diagnostic-results --repair
       - name: Preserve measurements and build logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
