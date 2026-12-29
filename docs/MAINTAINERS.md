@@ -42,7 +42,7 @@ These commands isolate PR episode generation (zero secrets) from secret-bearing 
 
 Shared Harbor execution defaults live in [`official-config.yaml`](../official-config.yaml) and PR command aliases live in [`.github/harbor-run-defaults.yml`](../.github/harbor-run-defaults.yml).
 
-- **Short aliases:** `sonnet` (`anthropic/claude-sonnet-5-5`), `opus` (`anthropic/claude-opus-5-5`), `haiku` (`anthropic/claude-haiku-5-5`), `fable` (`anthropic/claude-fable-5-2`), `gpt` (`openai/gpt-6.3-astra`), `sol` (`openai/gpt-6.2-sol`), `gemini` (`gemini/gemini-4-carbon`), `neon` (`gemini/gemini-4-neon`), `deepseek` (`deepseek/deepseek-reasoner`).
+- **Short aliases:** `sonnet` (`anthropic/claude-sonnet-5-5`), `opus` (`anthropic/claude-opus-5-5`), `haiku` (`anthropic/claude-haiku-5-5`), `fable` (`anthropic/claude-fable-5-2`), `gpt` / `astra` (`openai/gpt-6.3-astra`), `sol` (`openai/gpt-6.2-sol`), `gemini` / `carbon` (`gemini/gemini-4-carbon`), `neon` (`gemini/gemini-4-neon`), `deepseek` (`deepseek/deepseek-reasoner`).
 - **Open-weights and custom LiteLLM models:** Pass any `provider/model` string directly, for example `/eval openrouter/qwen/qwen3-coder k=3` or `/eval deepseek/deepseek-reasoner k=3` (uses configured provider secrets in `maintainer-trials`, or `vars.HOSTED_VLLM_API_BASE` / `vars.OPENAI_API_BASE` for self-hosted endpoints; custom `OPENAI_API_BASE` is never applied to official `openai/*` models).
 - **Custom agents:** Pass `agent=<name>` or `agent=module.path:ClassName` (routed to Harbor's `--agent-import-path`).
 - **Compute backend:** Defaults to `docker` on free GitHub CPU runners (`ubuntu-latest`). Add `gpu` or `modal` (for example `/eval gpu` or `/baselines gpu`) to dispatch onto Modal cloud GPUs.
@@ -66,10 +66,7 @@ For an external fork PR:
 1. Inspect the PR diff first and click **Approve and run** on `Static Checks & Tests` (`Fork PR Sync` then posts the `Static Checks` comment, syncs labels, and requests reviewers automatically).
 2. Comment `/review` on the PR to run `Task Quality Check` safely from `main` (it reads PR files over the GitHub API and never executes PR code).
 3. Run `/nop`, `/oracle`, and `/baselines` normally via PR comments (free CPU, zero secrets).
-4. Once you have audited the fork PR diff at commit `<short-sha>`, run secret-bearing trials pinned to that exact reviewed commit SHA so a later fork push cannot race your approval, for example:
-   - `/cheat sonnet sha=<short-sha>`
-   - `/eval sonnet limit=2 k=1 sha=<short-sha>`
-   - `/analyze eval sha=<short-sha>`
+4. Once `Static Checks & Tests` has passed on the current fork commit (and you have audited the diff), run `/cheat`, `/eval`, and `/analyze` normally via PR comments with no `sha=` flag needed (the backend verifies that `Static Checks & Tests` passed on `pr.head.sha` automatically; `sha=<short-sha>` remains supported as an optional manual pin).
 
 ## Repository Settings and Branch Protection
 

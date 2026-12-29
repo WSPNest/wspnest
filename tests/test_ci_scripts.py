@@ -893,6 +893,11 @@ def test_ci_workflows_collapse_stale_wspnest_bot_comments_with_issues_write():
 
 def test_harbor_trials_requires_sha_pin_for_maintainer_fork_pr_trials():
     trials_wf = (ROOT / ".github" / "workflows" / "harbor-trials.yml").read_text(encoding="utf-8")
+    defaults_cfg = yaml.safe_load((ROOT / ".github" / "harbor-run-defaults.yml").read_text(encoding="utf-8"))
+    assert defaults_cfg["model_aliases"]["astra"] == "openai/gpt-6.3-astra"
+    assert defaults_cfg["model_aliases"]["carbon"] == "gemini/gemini-4-carbon"
+    assert "checks: read" in trials_wf
+    assert "listForRef" in trials_wf
     assert "fork_sha_approved" in trials_wf
     assert "SHA_RE = /^[0-9a-f]{7,40}$/i" in trials_wf
     assert "headSha.toLowerCase().startsWith(pinnedSha)" in trials_wf

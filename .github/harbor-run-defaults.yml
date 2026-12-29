@@ -29,7 +29,9 @@ model_aliases:
   haiku: anthropic/claude-haiku-5-5
   fable: anthropic/claude-fable-5-2
   gpt: openai/gpt-6.3-astra
+  astra: openai/gpt-6.3-astra
   sol: openai/gpt-6.2-sol
   gemini: gemini/gemini-4-carbon
+  carbon: gemini/gemini-4-carbon
   neon: gemini/gemini-4-neon
   deepseek: deepseek/deepseek-reasoner
