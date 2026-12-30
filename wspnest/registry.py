@@ -24,15 +24,25 @@ def _check(card, schema=SCHEMA, where="task"):
         if "enum" in sub and v not in sub["enum"]:
             errs.append(f"{where}.{k}: {v!r} not in {sub['enum']}")
         t = sub.get("type")
-        types = {"string": str, "boolean": bool, "number": (int, float), "array": list, "object": dict}
-        if t and not isinstance(v, types[t]):
-            errs.append(f"{where}.{k}: expected {t}")
-            continue
+        types = {"string": str, "boolean": bool, "number": (int, float), "array": list, "object": dict, "null": type(None)}
+        if t:
+            allowed = t if isinstance(t, list) else [t]
+            matched = False
+            for tn in allowed:
+                if tn == "number" and isinstance(v, (int, float)) and not isinstance(v, bool):
+                    matched = True
+                    break
+                if tn != "number" and tn in types and isinstance(v, types[tn]):
+                    matched = True
+                    break
+            if not matched:
+                errs.append(f"{where}.{k}: expected {t}")
+                continue
         if "pattern" in sub and isinstance(v, str) and not re.match(sub["pattern"], v):
             errs.append(f"{where}.{k}: {v!r} does not match {sub['pattern']}")
-        if t == "object":
+        if isinstance(v, dict) and (t == "object" or (isinstance(t, list) and "object" in t)):
             errs += _check(v, sub, f"{where}.{k}")
-        if t == "array" and sub.get("minItems") and len(v) < sub["minItems"]:
+        if isinstance(v, list) and sub.get("minItems") and len(v) < sub["minItems"]:
             errs.append(f"{where}.{k}: needs at least {sub['minItems']} item(s)")
     return errs
 

@@ -2,3 +2,7 @@ results/*.json
 __pycache__/
 .harbor_tasks/
 jobs/
+.env
+.env.local
+.ci_harbor_tasks/
+.ci_harbor_jobs/
