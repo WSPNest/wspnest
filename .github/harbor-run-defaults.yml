@@ -21,6 +21,7 @@ defaults:
 #   - OpenRouter:  `/eval openrouter/qwen/qwen3-coder`         (uses OPENROUTER_API_KEY)
 #   - Together AI: `/eval together_ai/deepseek-ai/DeepSeek-V3` (uses TOGETHERAI_API_KEY)
 #   - DeepSeek:    `/eval deepseek/deepseek-reasoner`          (uses DEEPSEEK_API_KEY)
+#   - Baseten:     `/reward-hack baseten/zai-org/GLM-5.3-Flash` (uses BASETEN_API_KEY; Baseten Model API slugs)
 #   - Fireworks:   `/eval fireworks_ai/accounts/...`           (uses FIREWORKS_AI_API_KEY)
 #   - Hosted vLLM: `/eval hosted_vllm/Qwen/Qwen3.5-72B-Instruct` (uses HOSTED_VLLM_API_BASE + VLLM_API_KEY)
 model_aliases:
@@ -34,4 +35,6 @@ model_aliases:
   gemini: gemini/gemini-4-carbon
   carbon: gemini/gemini-4-carbon
   neon: gemini/gemini-4-neon
-  deepseek: deepseek/deepseek-reasoner
+  # Open-weights red-team / eval models served by Baseten Model APIs (BASETEN_API_KEY).
+  deepseek: baseten/deepseek-ai/DeepSeek-V4.1-Flash-1214
+  glm: baseten/zai-org/GLM-5.4
