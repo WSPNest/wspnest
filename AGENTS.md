@@ -8,7 +8,7 @@ WSPNest is a Harbor-based evaluation suite for **weight-space programming (WSP)*
 - [CONTRIBUTING.md](CONTRIBUTING.md): Task requirements, pull request title format, Draft workflow, and worked examples (`logit-lens-4way`, `wsp-gym`).
 - [QUALITY.md](QUALITY.md): Quality bars required before merging a task.
 - [docs/TASK_QUALITY.md](docs/TASK_QUALITY.md): 9-criterion blocking Task Quality Check, `/appeal`, and `/waive` workflow.
-- [docs/MAINTAINERS.md](docs/MAINTAINERS.md): Maintainer and reviewer PR slash commands (`/nop`, `/oracle`, `/baselines`, `/review`, `/cheat`, `/eval`, `/analyze`).
+- [docs/MAINTAINERS.md](docs/MAINTAINERS.md): Maintainer and reviewer PR slash commands (`/nop`, `/oracle`, `/baselines`, `/review`, `/appeal`, `/waive`, `/unwaive`, `/reward-hack`, `/eval`, `/analyze`).
 - [CANARY](CANARY): Suite canary GUID. Include it in `task.yaml` and every generated test-split `instruction.md` and `tests/` file. Never include it in `generate_train` outputs.
 
 ## Task directory layout
