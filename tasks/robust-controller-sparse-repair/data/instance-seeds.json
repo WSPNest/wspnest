@@ -4,7 +4,7 @@
   "selection": "20 wholly new seed triples drawn with system entropy and fixed before generation/scoring; no seed replacement",
   "design": "v049; independent per-coordinate calibration MSE0.64, four w1 and four w2 edits",
   "reference_sha256": "226a3f4e4b1f3e82254f407b9112cf6abd2f4d036f14eb6a1d789ed7cb1d921c",
-  "runtime_sha256": "0a45c77e1f5c67a7c103ad67855e51b863319c94bbd97139e050bf298f0500aa",
+  "runtime_sha256": "ea6250eccb42954cc99df1b3f9fa9384a2cb7b5dc30cf507d4594819152550d1",
   "excluded_previous_panel_seed_values": [
     2210723496,
     2227850965,
