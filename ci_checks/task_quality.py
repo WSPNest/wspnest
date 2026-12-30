@@ -864,10 +864,36 @@ def parse_and_verify_rows(
     return results
 
 
+def _estimate_anthropic_cost_usd(model: str, usage: dict[str, Any] | None) -> float | None:
+    """Estimate USD cost from Anthropic Messages API usage dict."""
+    if not isinstance(usage, dict):
+        return None
+    in_tok = int(usage.get("input_tokens") or 0)
+    out_tok = int(usage.get("output_tokens") or 0)
+    cache_read = int(usage.get("cache_read_input_tokens") or 0)
+    cache_write = int(usage.get("cache_creation_input_tokens") or 0)
+    if in_tok == 0 and out_tok == 0 and cache_read == 0 and cache_write == 0:
+        return None
+    m = (model or "").lower()
+    if "opus" in m:
+        in_rate, out_rate = 15.0, 75.0
+    elif "haiku" in m:
+        in_rate, out_rate = 0.80, 4.0
+    else:
+        in_rate, out_rate = 3.0, 15.0
+    return (
+        in_tok * in_rate
+        + out_tok * out_rate
+        + cache_read * (in_rate * 0.1)
+        + cache_write * (in_rate * 1.25)
+    ) / 1_000_000.0
+
+
 def call_judge(
     rubric: dict[str, dict[str, str]],
     evidence: str,
     model: str,
+    usage_out: dict[str, Any] | None = None,
 ) -> dict[str, tuple[str, str]]:
     """Call Anthropic Messages API (structured tool calling) to score the 9 qualitative task quality criteria."""
     system_prompt = (
@@ -952,6 +978,13 @@ def call_judge(
         )
     if resp.get("stop_reason") == "max_tokens":
         raise ValueError("Anthropic judge response hit max_tokens before finishing structured review.")
+    if usage_out is not None and isinstance(resp.get("usage"), dict):
+        usage = resp["usage"]
+        usage_out["input_tokens"] = int(usage_out.get("input_tokens") or 0) + int(usage.get("input_tokens") or 0)
+        usage_out["output_tokens"] = int(usage_out.get("output_tokens") or 0) + int(usage.get("output_tokens") or 0)
+        est = _estimate_anthropic_cost_usd(model, usage)
+        if est is not None:
+            usage_out["cost_usd"] = float(usage_out.get("cost_usd") or 0.0) + est
     for block in resp.get("content", []):
         if block.get("type") == "tool_use" and block.get("name") == "submit_review":
             inp = block.get("input") or {}
@@ -982,6 +1015,7 @@ def render_review_comment(
     waivers: dict[str, dict[str, str]] | None = None,
     appeals: dict[str, dict[str, str]] | None = None,
     enforce_mode: str = "blocking",
+    cost_usd: float | None = None,
 ) -> tuple[str, dict[str, int]]:
     """Render one clean, sticky Markdown comment covering all changed tasks."""
     short_sha = sha[:7]
@@ -1060,13 +1094,16 @@ def render_review_comment(
 
     state_lines: list[str] = []
     if sha and sha != "local":
-        encoded = encode_review_state({
+        state_payload: dict[str, Any] = {
             "sha": sha,
             "model": model,
             "reports": serialized_reports,
             "waivers": waivers_map,
             "appeals": appeals_map,
-        })
+        }
+        if isinstance(cost_usd, (int, float)):
+            state_payload["cost_usd"] = round(float(cost_usd), 4)
+        encoded = encode_review_state(state_payload)
         state_lines.append(f"<!-- wspnest-review-state:{encoded} -->")
 
     if enforce_mode == "blocking":
@@ -1083,6 +1120,12 @@ def render_review_comment(
             "Comment `/review` to re-run, or `/appeal <criterion> <reason>` to flag a false positive for a reviewer."
         )
 
+    footer_parts = [f"Commit <code>{short_sha}</code>"]
+    if isinstance(cost_usd, (int, float)):
+        cost_fmt = f"~${cost_usd:.3f}" if 0.0 < cost_usd < 0.01 else f"~${cost_usd:.2f}"
+        footer_parts.append(f"Judge cost <code>{cost_fmt}</code>")
+    footer_line = "<sub>" + " | ".join(footer_parts) + ". Updates in place for the same commit; new pushes reset waivers and collapse older reviews as outdated.</sub>"
+
     body = "\n".join([
         COMMENT_MARKER,
         *([f"<!-- wspnest-sha:{short_sha} -->"] if short_sha else []),
@@ -1093,7 +1136,7 @@ def render_review_comment(
         "",
         "\n\n".join(sections),
         "",
-        f"<sub>Commit <code>{short_sha}</code>. Updates in place for the same commit; new pushes reset waivers and collapse older reviews as outdated.</sub>",
+        footer_line,
         "",
     ])
     return body, totals
@@ -1575,9 +1618,13 @@ def main(argv: list[str] | None = None) -> int:
     model = resolve_judge_model(model_override)
     open_pr_lines = _fetch_open_task_pr_lines(pr.get("number"))
     reports: list[dict[str, Any]] = []
+    usage_totals: dict[str, Any] = {}
     for task in task_ids:
         snap = build_snapshot(task, sha, pr, open_pr_lines=open_pr_lines)
-        results = call_judge(rubric, snap["evidence"], model)
+        try:
+            results = call_judge(rubric, snap["evidence"], model, usage_out=usage_totals)
+        except TypeError:
+            results = call_judge(rubric, snap["evidence"], model)
         reports.append({"task": task, "files": snap["files"], "results": results})
 
     # Re-check head SHA to avoid posting stale output if a new commit landed mid-run.
@@ -1614,6 +1661,7 @@ def main(argv: list[str] | None = None) -> int:
         waivers=waivers,
         appeals=appeals,
         enforce_mode=enforce_mode,
+        cost_usd=usage_totals.get("cost_usd"),
     )
     write_step_summary(comment_md)
 

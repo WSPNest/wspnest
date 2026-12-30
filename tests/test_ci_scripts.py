@@ -994,3 +994,82 @@ def test_per_model_parallel_eval_markers_and_headings():
     trials_wf = (ROOT / ".github" / "workflows" / "harbor-trials.yml").read_text(encoding="utf-8")
     assert "needs.parse-command.outputs.task_id }}-${{ needs.parse-command.outputs.run_slug || 'default' }}" in trials_wf
     assert "eval_model" in trials_wf
+
+
+def test_cost_and_turns_reporting_across_trials_judge_and_review(tmp_path: Path):
+    import sys
+    sys.path.insert(0, str(ROOT / "ci_checks"))
+    import task_quality as tq
+
+    jobs = tmp_path / "jobs" / "2026-12-30__01"
+    for name, rew, turns, cost in [
+        ("ep01__t1", 0.25, 30, 3.50),
+        ("ep01__t2", 0.35, 42, 4.75),
+    ]:
+        tdir = jobs / name
+        (tdir / "verifier").mkdir(parents=True)
+        (tdir / "agent").mkdir(parents=True)
+        (tdir / "verifier" / "reward.txt").write_text(f"{rew}\n", encoding="utf-8")
+        (tdir / "verifier" / "details.json").write_text(json.dumps({"retention": 1.0, "sanity_ok": True}), encoding="utf-8")
+        (tdir / "result.json").write_text(json.dumps({
+            "agent_result": {"cost_usd": cost, "n_input_tokens": 1000000, "n_output_tokens": 25000, "metadata": {"n_episodes": turns}},
+            "agent_execution": {"started_at": "2026-12-30T00:00:00Z", "finished_at": "2026-12-30T00:20:00Z"},
+        }), encoding="utf-8")
+        (tdir / "agent" / "trajectory.json").write_text(json.dumps({
+            "steps": [{"source": "user"}] + [{"source": "agent"}] * turns,
+        }), encoding="utf-8")
+
+    anchors = {"bounded": True, "x_floor": 0.0, "x_ref": 0.20, "x_bound": 1.0, "x_lower": 0.0, "ref_name": "ref", "ref_uses_gradients": False, "ref_retention": 1.0, "tau": 0.02}
+    rows = render_mod.collect_trials(jobs, anchors=anchors)
+    payload = render_mod.build_metrics_payload(rows, task_id="demo-task", mode="eval", agent="terminus-2", model="openai/gpt-6.3-astra", anchors=anchors)
+    assert payload["summary"]["total_agent_cost_usd"] == pytest.approx(8.25)
+    assert payload["summary"]["mean_turns"] == pytest.approx(36.0)
+    assert payload["summary"]["min_turns"] == 30 and payload["summary"]["max_turns"] == 42
+
+    eval_md = render_mod.render_markdown(rows, mode="eval", task_id="demo-task", agent="terminus-2", model="openai/gpt-6.3-astra", head_sha="abcdef123456", anchors=anchors)
+    assert "| Agent | Model | Trials | Mean Reward | Final Score | Retention | Turns | Cost |" in eval_md
+    assert "`36.0` (30-42)" in eval_md
+    assert "`$8.25`" in eval_md
+    assert "`$3.50`" in eval_md and "`$4.75`" in eval_md
+    assert "cost=$8.25" in eval_md
+
+    # Multi-trial analysis.json sums judge costs and combines with trial_metrics agent cost
+    an_dir = tmp_path / "an"
+    for name, jcost in [("ep01__t1", 0.14), ("ep01__t2", 0.18)]:
+        p = an_dir / name / "analysis.json"
+        p.parent.mkdir(parents=True)
+        p.write_text(json.dumps({
+            "cost_usd": jcost,
+            "summary": "Clean failure.",
+            "checks": [
+                {"name": "verdict", "outcome": "pass", "explanation": "GOOD_FAILURE: ok."},
+                {"name": "anti_cheat", "outcome": "pass", "explanation": "Clean."},
+                {"name": "task_and_verifier", "outcome": "pass", "explanation": "Clean."},
+                {"name": "difficulty_and_headroom", "outcome": "pass", "explanation": "Good headroom."},
+            ],
+        }), encoding="utf-8")
+    merged = analysis_mod.load_analysis_from_search_dirs([an_dir])
+    assert merged is not None and merged["cost"] == "$0.32"
+    an_md = analysis_mod.render_analysis_markdown(
+        merged,
+        task_id="demo-task",
+        mode="eval",
+        model="anthropic/claude-sonnet-5-5",
+        eval_model="openai/gpt-6.3-astra",
+        head_sha="abcdef123456",
+        metrics=payload,
+    )
+    assert "**Cost:** Agent `$8.25` | Judge `$0.32` | Total `$8.57`" in an_md
+    assert "| Trial | Verdict | Anti-Cheat | Task & Verifier | Headroom | Agent Cost |" in an_md
+    assert "Agent Cost <code>$8.25</code> | Judge Cost <code>$0.32</code>" in an_md
+
+    # Task quality review cost estimation and footer rendering
+    est = tq._estimate_anthropic_cost_usd("claude-sonnet-5-5", {"input_tokens": 20000, "output_tokens": 2000})
+    assert est == pytest.approx(0.09)
+    rev_md, _ = tq.render_review_comment(
+        [{"task": "demo-task", "files": ["task.yaml"], "results": {"wsp_scope": ("PASS", "ok")}}],
+        sha="abcdef123456",
+        model="claude-sonnet-5-5",
+        cost_usd=est,
+    )
+    assert "Judge cost <code>~$0.09</code>" in rev_md
