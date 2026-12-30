@@ -28,16 +28,12 @@ import tempfile
 
 from . import __version__
 from .registry import ROOT, TASKS, all_tasks, load_release, load_task
-
-_ORACLE_RE = re.compile(r"\b(?:oracle|gold|reference\s+(?:solver|solution))\b", re.IGNORECASE)
-
-
-def _is_oracle_baseline(entry: dict) -> bool:
-    if entry.get("is_oracle") is True:
-        return True
-    if str(entry.get("role", "")).strip().lower() == "oracle":
-        return True
-    return bool(_ORACLE_RE.search(str(entry.get("name", ""))))
+from .scoring import (
+    extract_retention_from_details,
+    is_oracle_baseline as _is_oracle_baseline,
+    load_task_anchors_from_card,
+    summarize_task_v06,
+)
 
 
 def _commit() -> str:
@@ -256,6 +252,7 @@ def cmd_run(a):
     subprocess.run(cmd, check=False)
     new = sorted(set(os.listdir(jobs)) - before) if os.path.isdir(jobs) else []
     rewards, groups = {}, {}
+    trial_rows = []
     for job in new:
         for root, _, files in os.walk(os.path.join(jobs, job)):
             if "reward.txt" in files:
@@ -263,11 +260,34 @@ def cmd_run(a):
                     r = rewards[os.path.relpath(root, jobs)] = float(open(os.path.join(root, "reward.txt")).read().strip())
                 except ValueError:
                     continue
+                setting = "default"
+                retention = None
+                sanity_ok = True
+                raw_score = None
                 if "details.json" in files:
                     d = json.load(open(os.path.join(root, "details.json")))
-                    if "clean" in d:
-                        groups.setdefault("clean" if d["clean"] else "faulty", []).append(r)
+                    if isinstance(d, dict):
+                        if "clean" in d:
+                            groups.setdefault("clean" if d["clean"] else "faulty", []).append(r)
+                        setting = str(d.get("setting", "default"))
+                        raw_val = d.get("raw_score")
+                        if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
+                            raw_score = float(raw_val)
+                        retention = extract_retention_from_details(d)
+                        sanity_ok = bool(d.get("sanity_ok", True))
+                trial_dir = os.path.dirname(root) if os.path.basename(root) == "verifier" else root
+                trial_rows.append({
+                    "trial": os.path.basename(trial_dir),
+                    "episode": _trial_episode_name(trial_dir),
+                    "setting": setting,
+                    "reward": r,
+                    "raw_score": raw_score,
+                    "retention": retention,
+                    "sanity_ok": sanity_ok,
+                })
     score = sum(rewards.values()) / len(rewards) if rewards else None
+    anchors = load_task_anchors_from_card(card)
+    v06 = summarize_task_v06(trial_rows, anchors=anchors) if trial_rows else {}
     subsets = {k: sum(v) / len(v) for k, v in sorted(groups.items())}
     manifest = {
         "task": card["id"],
@@ -281,6 +301,10 @@ def cmd_run(a):
         "n_scored": len(rewards),
         "metric": card["metric"]["name"],
         "score": score,
+        "mls_score": v06.get("mls_score_s"),
+        "final_score": v06.get("final_score"),
+        "retention": v06.get("retention_e"),
+        "anchors": anchors,
         "subsets": subsets,
         "train_version_seen": a.saw_train,
         "date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),

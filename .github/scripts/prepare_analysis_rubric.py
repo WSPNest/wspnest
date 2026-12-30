@@ -218,13 +218,18 @@ def build_criterion_context_blocks(
 
     # Shared eval outcome context (`verdict` and legacy `trial_outcome`)
     mls_s = summ.get("mls_score_s")
+    mult_part = (
+        f"multiplier_m={_fmt_num(summ.get('multiplier_m'))}, final_score={_fmt_num(summ.get('final_score'))}"
+        if summ.get("multiplier_m") is not None
+        else f"final_score={_fmt_num(summ.get('final_score'))} (retention enforced per-episode in verifier reward.txt)"
+    )
     v_lines = [
         "\n--- Run Context (Computed Facts) ---",
         f"trial_mode={mode}, task={task_id}, kind={kind}, auto_wsp={auto_wsp}, gradients={gradients_pol}",
         f"n_scored={summ.get('n_scored', len(per_trial))}/{summ.get('n_total', len(per_trial))}, "
         f"mean_reward={_fmt_num(summ.get('mean_reward'))}, effective_sd={_fmt_num(summ.get('effective_sd', summ.get('trial_sd')))}, "
         f"mls_score_s={_fmt_num(mls_s)}, retention_R_e={_fmt_num(summ.get('retention_e'))}, "
-        f"multiplier_m={_fmt_num(summ.get('multiplier_m'))}, final_score={_fmt_num(summ.get('final_score'))}",
+        f"{mult_part}",
     ]
     if audit_summary:
         v_lines.append(audit_summary)
@@ -310,13 +315,17 @@ def build_criterion_context_blocks(
             f"anchor_gap={_fmt_num(m.get('anchor_gap'))}"
         )
     if summ:
+        obs_tail = (
+            f"multiplier_m={_fmt_num(summ.get('multiplier_m'))}, final_score={_fmt_num(summ.get('final_score'))}"
+            if summ.get("multiplier_m") is not None
+            else f"final_score={_fmt_num(summ.get('final_score'))} (retention enforced per-episode in verifier reward.txt)"
+        )
         dh_lines.append(
             f"observed: mean_reward={_fmt_num(summ.get('mean_reward'))}, "
             f"within_episode_sd={_fmt_num(summ.get('within_episode_sd'))}, pooled_sd={_fmt_num(summ.get('trial_sd'))}, "
             f"effective_sd(sigma)={_fmt_num(eff_sd)}, 3*sigma={_fmt_num(summ.get('three_sigma'))}, "
             f"mls_score_s={_fmt_num(mls_s)}, retention_R_e={_fmt_num(summ.get('retention_e'))}, "
-            f"R_s={_fmt_num(summ.get('retention_s'))}, multiplier_m={_fmt_num(summ.get('multiplier_m'))}, "
-            f"final_score={_fmt_num(summ.get('final_score'))}"
+            f"R_s={_fmt_num(summ.get('retention_s'))}, {obs_tail}"
         )
         dh_lines.append(
             f"headroom_formula: H={_fmt_num(summ.get('headroom'))}, H>=3*sigma={summ.get('headroom_ok')}, "
