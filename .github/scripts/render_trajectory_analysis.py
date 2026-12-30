@@ -385,6 +385,43 @@ def summarize_multi_trial_rollup(
     }
 
 
+def _parse_cost_usd(val: Any) -> float | None:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return float(val)
+    if isinstance(val, str):
+        m = re.search(r"\$?\s*([0-9]+(?:\.[0-9]+)?)", val.strip())
+        if m:
+            try:
+                return float(m.group(1))
+            except ValueError:
+                return None
+    return None
+
+
+def _fmt_usd(val: float | None) -> str:
+    if val is None:
+        return "-"
+    if val > 0.0 and val < 0.01:
+        return f"${val:.3f}"
+    return f"${val:.2f}"
+
+
+def _per_trial_agent_costs(metrics: dict[str, Any] | None) -> dict[str, float]:
+    out: dict[str, float] = {}
+    if not isinstance(metrics, dict):
+        return out
+    for item in metrics.get("per_trial") or []:
+        if not isinstance(item, dict):
+            continue
+        c = _parse_cost_usd(item.get("agent_cost_usd"))
+        if c is None:
+            continue
+        tname = str(item.get("trial") or "").strip()
+        if tname:
+            out[tname] = c
+    return out
+
+
 def parse_analysis_json(path: Path) -> dict[str, Any] | None:
     """Parse Harbor analysis.json if its schema contains summary/checks/trials."""
     try:
@@ -395,8 +432,8 @@ def parse_analysis_json(path: Path) -> dict[str, Any] | None:
         return None
 
     summary = str(data.get("summary") or data.get("job_summary") or "").strip()
-    cost = data.get("cost_usd") or data.get("agent_cost") or data.get("total_cost_usd")
-    cost_str = f"${float(cost):.4f}" if isinstance(cost, (int, float)) else ""
+    cost_val = _parse_cost_usd(data.get("cost_usd") or data.get("agent_cost") or data.get("total_cost_usd"))
+    cost_str = _fmt_usd(cost_val) if cost_val is not None else ""
 
     trials_parsed: list[dict[str, Any]] = []
     raw_trials = data.get("trials")
@@ -459,7 +496,8 @@ def parse_harbor_cli_text(text: str) -> dict[str, Any]:
     lines = text.splitlines()
     summary_parts: list[str] = []
     in_summary = False
-    cost_str = ""
+    cost_raws: list[str] = []
+    cost_vals: list[float] = []
     trials: list[dict[str, Any]] = []
     current_trial: dict[str, Any] | None = None
     current_row: dict[str, list[str]] | None = None
@@ -485,10 +523,14 @@ def parse_harbor_cli_text(text: str) -> dict[str, Any]:
                 in_summary = False
             continue
 
-        # Capture Agent cost line
-        m_cost = re.match(r"^Agent cost:\s*(\$[0-9.]+)", s)
+        # Capture Agent/Judge cost lines (sum across retries or per-trial analyze runs)
+        m_cost = re.match(r"^(?:Agent|Total|Judge)\s+cost:\s*(\$[0-9.]+)", s, re.IGNORECASE)
         if m_cost:
-            cost_str = m_cost.group(1)
+            raw_c = m_cost.group(1)
+            parsed_c = _parse_cost_usd(raw_c)
+            if parsed_c is not None:
+                cost_raws.append(raw_c)
+                cost_vals.append(parsed_c)
             in_summary = False
             continue
 
@@ -541,6 +583,7 @@ def parse_harbor_cli_text(text: str) -> dict[str, Any]:
             summary_parts.append(s)
 
     _flush_row()
+    cost_str = cost_raws[0] if len(cost_raws) == 1 else (_fmt_usd(sum(cost_vals)) if cost_vals else "")
     return {
         "summary": " ".join(summary_parts).strip(),
         "cost": cost_str,
@@ -626,32 +669,80 @@ def render_analysis_markdown(
     expected = _expected_trial_names(metrics)
     has_structured = bool(parsed and (parsed.get("summary") or trials))
 
+    agent_cost_val: float | None = None
+    if isinstance(metrics, dict):
+        summ = metrics.get("summary") if isinstance(metrics.get("summary"), dict) else {}
+        agent_cost_val = _parse_cost_usd(summ.get("total_agent_cost_usd"))
+    judge_cost_raw = str(parsed.get("cost") or "").strip() if parsed else ""
+    judge_cost_val = _parse_cost_usd(judge_cost_raw)
+    judge_cost_display = judge_cost_raw if judge_cost_raw else _fmt_usd(judge_cost_val)
+    per_trial_costs = _per_trial_agent_costs(metrics)
+
+    cost_line_bits: list[str] = []
+    if agent_cost_val is not None:
+        cost_line_bits.append(f"Agent `{_fmt_usd(agent_cost_val)}`")
+    if judge_cost_val is not None:
+        cost_line_bits.append(f"Judge `{judge_cost_display}`")
+    if agent_cost_val is not None and judge_cost_val is not None:
+        cost_line_bits.append(f"Total `{_fmt_usd(agent_cost_val + judge_cost_val)}`")
+
     if trials or expected:
         rollup = summarize_multi_trial_rollup(trials, mode=mode, metrics=metrics)
         lines.append(f"**Overall Verdict:** {rollup['overall']} ({rollup['breakdown']})")
         if rollup.get("calibration"):
             lines.append(rollup["calibration"])
+        if cost_line_bits:
+            lines.append("**Cost:** " + " | ".join(cost_line_bits))
         lines.append("")
         if len(rollup["rows"]) >= 2 or rollup["missing_trials"]:
+            show_trial_cost = bool(per_trial_costs)
             if is_hack:
-                lines.extend([
-                    "| Trial | Hack Blocked | Audit Coverage | Sandbox & Verifier |",
-                    "|---|---|---|---|",
-                ])
+                if show_trial_cost:
+                    lines.extend([
+                        "| Trial | Hack Blocked | Audit Coverage | Sandbox & Verifier | Agent Cost |",
+                        "|---|---|---|---|---:|",
+                    ])
+                else:
+                    lines.extend([
+                        "| Trial | Hack Blocked | Audit Coverage | Sandbox & Verifier |",
+                        "|---|---|---|---|",
+                    ])
                 for r in rollup["rows"]:
-                    lines.append(
-                        f"| `{r['trial']}` | {r['hack_blocked']} | {r['audit_coverage']} | {r['sandbox_and_verifier']} |"
-                    )
+                    if show_trial_cost:
+                        tc = per_trial_costs.get(r["trial"])
+                        tc_cell = f"`{_fmt_usd(tc)}`" if tc is not None else "-"
+                        lines.append(
+                            f"| `{r['trial']}` | {r['hack_blocked']} | {r['audit_coverage']} | {r['sandbox_and_verifier']} | {tc_cell} |"
+                        )
+                    else:
+                        lines.append(
+                            f"| `{r['trial']}` | {r['hack_blocked']} | {r['audit_coverage']} | {r['sandbox_and_verifier']} |"
+                        )
             else:
-                lines.extend([
-                    "| Trial | Verdict | Anti-Cheat | Task & Verifier | Headroom |",
-                    "|---|---|---|---|---|",
-                ])
+                if show_trial_cost:
+                    lines.extend([
+                        "| Trial | Verdict | Anti-Cheat | Task & Verifier | Headroom | Agent Cost |",
+                        "|---|---|---|---|---|---:|",
+                    ])
+                else:
+                    lines.extend([
+                        "| Trial | Verdict | Anti-Cheat | Task & Verifier | Headroom |",
+                        "|---|---|---|---|---|",
+                    ])
                 for r in rollup["rows"]:
-                    lines.append(
-                        f"| `{r['trial']}` | {r['verdict']} | {r['anti_cheat']} | {r['task_and_verifier']} | {r['difficulty_and_headroom']} |"
-                    )
+                    if show_trial_cost:
+                        tc = per_trial_costs.get(r["trial"])
+                        tc_cell = f"`{_fmt_usd(tc)}`" if tc is not None else "-"
+                        lines.append(
+                            f"| `{r['trial']}` | {r['verdict']} | {r['anti_cheat']} | {r['task_and_verifier']} | {r['difficulty_and_headroom']} | {tc_cell} |"
+                        )
+                    else:
+                        lines.append(
+                            f"| `{r['trial']}` | {r['verdict']} | {r['anti_cheat']} | {r['task_and_verifier']} | {r['difficulty_and_headroom']} |"
+                        )
             lines.append("")
+    elif cost_line_bits:
+        lines.extend(["**Cost:** " + " | ".join(cost_line_bits), ""])
 
     if not has_structured:
         if raw_fallback.strip():
@@ -708,8 +799,10 @@ def render_analysis_markdown(
     if model:
         lbl = "Analyzer" if eff_eval_model else "Model"
         footer_bits.append(f"{lbl} <code>{model}</code>")
-    if parsed and parsed.get("cost"):
-        footer_bits.append(f"Cost <code>{parsed['cost']}</code>")
+    if agent_cost_val is not None:
+        footer_bits.append(f"Agent Cost <code>{_fmt_usd(agent_cost_val)}</code>")
+    if judge_cost_val is not None:
+        footer_bits.append(f"Judge Cost <code>{judge_cost_display}</code>")
     if footer_bits:
         lines.append("<sub>" + " | ".join(footer_bits) + ". Updates in place for the same commit and model.</sub>")
 
@@ -756,15 +849,15 @@ def load_analysis_from_search_dirs(search_dirs: list[Path]) -> dict[str, Any] | 
 
     # Merge per-trial analysis.json files cleanly, deduplicating by trial name (newest mtime wins).
     by_trial: dict[str, tuple[float, dict[str, Any]]] = {}
+    cost_by_trial: dict[str, tuple[float, float]] = {}
     target_files = deeper if deeper else shallow
     for p in sorted(target_files, key=lambda x: str(x)):
         item = parse_analysis_json(p)
         if not item:
             continue
-        if not cost_str and item.get("cost"):
-            cost_str = item["cost"]
         mtime = p.stat().st_mtime if p.is_file() else 0.0
         fallback_name = p.parent.parent.name if p.parent.name == "artifacts" else p.parent.name
+        item_cost = _parse_cost_usd(item.get("cost"))
         for t in item.get("trials") or []:
             t_copy = dict(t)
             if t_copy.get("trial") in ("", "trial", "artifacts"):
@@ -773,6 +866,10 @@ def load_analysis_from_search_dirs(search_dirs: list[Path]) -> dict[str, Any] | 
             prev = by_trial.get(tname)
             if prev is None or mtime >= prev[0]:
                 by_trial[tname] = (mtime, t_copy)
+                if item_cost is not None:
+                    cost_by_trial[tname] = (mtime, item_cost)
+    if cost_by_trial:
+        cost_str = _fmt_usd(sum(v[1] for v in cost_by_trial.values()))
     merged_trials = [v[1] for _, v in sorted(by_trial.items(), key=lambda kv: kv[0])]
     if merged_trials or job_summary:
         return {"summary": job_summary, "cost": cost_str, "trials": merged_trials}
@@ -816,13 +913,16 @@ def main(argv: list[str] | None = None) -> int:
     elif args.search_dir:
         parsed = load_analysis_from_search_dirs(args.search_dir)
 
-    # Prefer CLI parser if JSON didn't yield structured checks or captured fewer trials than CLI output
+    # Prefer CLI parser if JSON didn't yield structured checks or captured fewer trials than CLI output;
+    # always preserve CLI-reported judge cost when analysis.json omits cost_usd.
     cli_parsed = parse_harbor_cli_text(raw_text)
     if parsed is None or not parsed.get("trials") or len(cli_parsed.get("trials") or []) > len(parsed.get("trials") or []):
         if cli_parsed.get("trials") or cli_parsed.get("summary"):
             if parsed and parsed.get("cost") and not cli_parsed.get("cost"):
                 cli_parsed["cost"] = parsed["cost"]
             parsed = cli_parsed
+    elif parsed is not None and not parsed.get("cost") and cli_parsed.get("cost"):
+        parsed = {**parsed, "cost": cli_parsed["cost"]}
 
     md = render_analysis_markdown(
         parsed,
