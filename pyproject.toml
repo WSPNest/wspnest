@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wspnest"
+version = "0.1.0"
+description = "WSPNest benchmark harness and CLI"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pyyaml>=6.0",
+    "numpy",
+    "huggingface_hub",
+    "pytest>=8.0",
+]
+
+[project.optional-dependencies]
+harbor = [
+    "harbor[modal]>=0.16,<1.0",
+]
+ml = [
+    "torch",
+    "transformers>=5.7",
+    "peft",
+]
+
+[project.scripts]
+wspnest = "wspnest.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["wspnest*"]
