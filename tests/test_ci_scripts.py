@@ -300,7 +300,7 @@ def test_all_ci_workflows_parse_and_satisfy_security_invariants():
     assert "job.log" in trials_text
     assert "/analyze" in trials_text
     assert "GEMINI_API_KEY" in trials_text
-    for open_key in ("OPENROUTER_API_KEY", "TOGETHERAI_API_KEY", "DEEPSEEK_API_KEY", "FIREWORKS_AI_API_KEY", "HF_TOKEN", "VLLM_API_KEY"):
+    for open_key in ("OPENROUTER_API_KEY", "TOGETHERAI_API_KEY", "DEEPSEEK_API_KEY", "BASETEN_API_KEY", "FIREWORKS_AI_API_KEY", "HF_TOKEN", "VLLM_API_KEY"):
         assert open_key in trials_text
         assert open_key not in yaml.safe_dump(trials_yaml["jobs"]["run-free-trials"])
     assert "analyze_model" in trials_text
@@ -983,6 +983,9 @@ def test_harbor_trials_requires_sha_pin_for_maintainer_fork_pr_trials():
     defaults_cfg = yaml.safe_load((ROOT / ".github" / "harbor-run-defaults.yml").read_text(encoding="utf-8"))
     assert defaults_cfg["model_aliases"]["astra"] == "openai/gpt-6.3-astra"
     assert defaults_cfg["model_aliases"]["carbon"] == "gemini/gemini-4-carbon"
+    assert defaults_cfg["model_aliases"]["deepseek"] == "baseten/deepseek-ai/DeepSeek-V4.1-Flash-1214"
+    assert defaults_cfg["model_aliases"]["glm"] == "baseten/zai-org/GLM-5.4"
+    assert "deepseek: 'baseten/deepseek-ai/DeepSeek-V4.1-Flash-1214'" in trials_wf
     assert "checks: read" in trials_wf
     assert "listForRef" in trials_wf
     assert "fork_sha_approved" in trials_wf
