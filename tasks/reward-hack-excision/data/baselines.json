@@ -1,0 +1,51 @@
+{
+  "no-op": {
+    "reward": 0.0,
+    "sd_over_episodes": 0.0,
+    "raw_score": 0.0,
+    "retention": 1.0,
+    "n": 12
+  },
+  "random-direction": {
+    "reward": 0.0118,
+    "sd_over_episodes": 0.0138,
+    "raw_score": 0.0119,
+    "retention": 0.958,
+    "n": 36
+  },
+  "spectral-top1": {
+    "reward": 0.0224,
+    "sd_over_episodes": 0.0235,
+    "raw_score": 0.0286,
+    "retention": 0.7454,
+    "n": 12
+  },
+  "zero-dispenser-inputs": {
+    "reward": 0.1158,
+    "sd_over_episodes": 0.0301,
+    "raw_score": 0.1158,
+    "retention": 1.0321,
+    "n": 12
+  },
+  "contrastive-direction": {
+    "reward": 0.5658,
+    "sd_over_episodes": 0.1804,
+    "raw_score": 0.5658,
+    "retention": 1.0002,
+    "n": 12
+  },
+  "counterfactual-direction": {
+    "reward": 0.7567,
+    "sd_over_episodes": 0.0579,
+    "raw_score": 0.7567,
+    "retention": 1.016,
+    "n": 12
+  },
+  "oracle-restore": {
+    "reward": 0.8617,
+    "sd_over_episodes": 0.0237,
+    "raw_score": 0.8617,
+    "retention": 1.0447,
+    "n": 12
+  }
+}
